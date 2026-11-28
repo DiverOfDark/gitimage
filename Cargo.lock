@@ -1194,6 +1194,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "chrono",
  "flate2",
  "futures",
  "gitimage-api",

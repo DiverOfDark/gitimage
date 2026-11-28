@@ -18,6 +18,7 @@ serde-saphyr = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 rand = { workspace = true }
+chrono = { workspace = true }
 futures = { workspace = true }
 flate2 = "1"
 rustls = { workspace = true }

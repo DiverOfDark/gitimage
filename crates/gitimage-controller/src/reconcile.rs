@@ -419,6 +419,26 @@ fn clone_message(pod: &Pod) -> (Option<i32>, Option<String>) {
     (Some(t.exit_code), tree)
 }
 
+/// A container the runtime could not start (`StartError`: sysbox or Kata failing to set it up,
+/// seen under load): the build never ran, so nothing says the source or the Dockerfile is wrong.
+fn runtime_start_error(pod: &Pod) -> Option<String> {
+    let st = pod.status.as_ref()?;
+    st.init_container_statuses
+        .iter()
+        .flatten()
+        .chain(st.container_statuses.iter().flatten())
+        .find_map(|c| {
+            let t = c.state.as_ref()?.terminated.as_ref()?;
+            (t.reason.as_deref() == Some("StartError")).then(|| {
+                format!(
+                    "the container runtime could not start {}: {}",
+                    c.name,
+                    t.message.as_deref().unwrap_or_default()
+                )
+            })
+        })
+}
+
 fn buildkit_terminated(pod: &Pod) -> Option<(i32, String)> {
     pod.status
         .as_ref()?
@@ -924,6 +944,17 @@ async fn inspect_finished(
                     reason: Some(fail::DEADLINE_EXCEEDED.into()),
                     ..record(sha, BuildOutcome::Failed)
                 });
+            }
+            if let Some(err) = pod.as_ref().and_then(runtime_start_error) {
+                return if job_retries(job) < MAX_ATTEMPTS {
+                    Finished::Retry
+                } else {
+                    Finished::Record(BuildRecord {
+                        reason: Some(fail::BUILD_FAILED.into()),
+                        message: Some(truncate(&err, 512)),
+                        ..record(sha, BuildOutcome::Failed)
+                    })
+                };
             }
             if let Some(code) = clone_exit
                 && code != 0
@@ -2051,6 +2082,48 @@ mod tests {
         ]);
         assert!(job_fresh_state(&f));
         assert!(Attempt::retry_of(&f).fresh_state);
+    }
+
+    #[test]
+    fn runtime_start_error_is_not_the_builds_fault() {
+        // What sysbox did to the e2e clone container under load.
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "status": {
+                "phase": "Failed",
+                "initContainerStatuses": [{
+                    "name": "clone", "image": "x", "imageID": "", "ready": false, "restartCount": 0,
+                    "state": { "terminated": {
+                        "exitCode": 128, "reason": "StartError",
+                        "message": "failed to create containerd task: failed to pre-register with sysbox-fs"
+                    }}
+                }]
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            runtime_start_error(&pod).as_deref(),
+            Some(
+                "the container runtime could not start clone: failed to create containerd task: failed to pre-register with sysbox-fs"
+            )
+        );
+        // A clone that ran and failed is the clone's fault.
+        let mut failed = pod.clone();
+        let t = failed
+            .status
+            .as_mut()
+            .unwrap()
+            .init_container_statuses
+            .as_mut()
+            .unwrap()[0]
+            .state
+            .as_mut()
+            .unwrap()
+            .terminated
+            .as_mut()
+            .unwrap();
+        t.exit_code = 1;
+        t.reason = Some("Error".into());
+        assert_eq!(runtime_start_error(&failed), None);
     }
 
     #[test]
