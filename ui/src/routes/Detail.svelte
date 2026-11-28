@@ -53,6 +53,8 @@
   const step = $derived(parseStep(gi?.step));
   /** Why the selected build failed: kept in status, while its log lasts an hour. */
   const selectedFailure = $derived.by(() => {
+    // A rebuild of a commit that failed: its log is the new build's.
+    if (selected === inProgress) return null;
     const r = gi?.builds.find((b) => b.revision === selected);
     if (r?.outcome !== 'Failed' || !r.message) return null;
     // The banner above already says it for the newest commit.

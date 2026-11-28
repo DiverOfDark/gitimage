@@ -115,7 +115,8 @@ pub fn gitimage_view(
         building_since: building.map(|c| c.last_transition_time.clone()),
         building_revision: building
             .and_then(|_| running.or_else(|| status.latest_revision.clone())),
-        failure: failed.map(|c| Failure {
+        // A build that failed before the one running now: the running one may well succeed.
+        failure: failed.filter(|_| building.is_none()).map(|c| Failure {
             reason: c.reason.clone(),
             message: c.message.clone(),
         }),
@@ -366,6 +367,7 @@ webhookURL: https://x/hooks/token
 conditions:
   - { type: Ready, status: "True", reason: Built, lastTransitionTime: "2026-01-01T00:00:00Z" }
   - { type: Building, status: "True", reason: Started, message: "bbbbbbb: step 4/12 RUN npm ci", lastTransitionTime: "2026-01-02T00:00:00Z" }
+  - { type: Failed, status: "True", reason: BuildFailed, message: "build of bbbbbbb failed", lastTransitionTime: "2026-01-01T12:00:00Z" }
 "#),
             2,
             false,
@@ -375,6 +377,8 @@ conditions:
         assert_eq!(v.step.as_deref(), Some("step 4/12 RUN npm ci"));
         assert_eq!(v.building_since.as_deref(), Some("2026-01-02T00:00:00Z"));
         assert_eq!(v.gated_pods, 2);
+        // The last build failed; while this one runs, that is not news.
+        assert!(v.failure.is_none());
         assert_eq!(v.url, "https://git.example.com/a/b.git");
         assert_eq!(v.webhook_url, None);
     }
