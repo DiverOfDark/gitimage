@@ -49,7 +49,8 @@ GitImage has no image yet, `Ready` is `False` with the same reason, so `kubectl 
   `kubectl annotate gi myapp gitimage.dev/rebuild=$(date +%s) --overwrite`.
 - **Any change of `gitimage.dev/rebuild` rebuilds the current commit**, whatever its last
   outcome (`Built`, `Reused`, `Failed`, `Superseded`); see [Rebuilding a commit](#rebuilding-a-commit).
-- **Pod-level failures** (eviction, node loss) are retried twice.
+- **Pod-level failures** (eviction, node loss, a container the runtime could not start) are
+  retried twice.
 - **Deleting the GitImage** deletes its Jobs and hook Secret; stored images are left to GC.
 
 ## Rebuilding a commit

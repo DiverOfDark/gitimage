@@ -259,7 +259,9 @@ pub async fn create_gitimage(ns: &TestNs, name: &str, spec_yaml: &str) -> anyhow
         .await?)
 }
 
-/// Waits until the GitImage's current revision is `sha` and returns its image ref.
+/// Waits until the GitImage's current revision is `sha` and returns its image ref. Fails as soon
+/// as a build of `sha` that ended after the wait began failed: it stays failed until a rebuild, so
+/// waiting longer would only turn its reason into a timeout.
 pub async fn wait_built(
     ns: &TestNs,
     name: &str,
@@ -267,18 +269,34 @@ pub async fn wait_built(
     timeout: Duration,
 ) -> anyhow::Result<GitImage> {
     let api = ns.api::<GitImage>();
+    // Records are stamped to the second; a failure from before this wait (one a rebuild is
+    // meant to fix) does not count.
+    let since = chrono::Utc::now().timestamp();
     wait_for(&format!("GitImage {name} built at {sha}"), timeout, || {
         let api = api.clone();
         async move {
             let gi = api.get(name).await?;
             let st = gi.status.clone().unwrap_or_default();
+            let failed = st.builds.iter().find(|b| {
+                b.revision == sha
+                    && b.outcome == gitimage_api::BuildOutcome::Failed
+                    && chrono::DateTime::parse_from_rfc3339(&b.finished_at)
+                        .is_ok_and(|t| t.timestamp() >= since)
+            });
+            if let Some(b) = failed {
+                return Ok(Some(Err(anyhow::anyhow!(
+                    "GitImage {name}: the build of {sha} failed: {} {}",
+                    b.reason.as_deref().unwrap_or("Failed"),
+                    b.message.as_deref().unwrap_or_default()
+                ))));
+            }
             if let Some(failed) = st.condition("Failed").filter(|c| c.status == "True") {
                 bail!("GitImage failed: {} {}", failed.reason, failed.message);
             }
-            Ok((st.revision.as_deref() == Some(sha) && st.image.is_some()).then_some(gi))
+            Ok((st.revision.as_deref() == Some(sha) && st.image.is_some()).then_some(Ok(gi)))
         }
     })
-    .await
+    .await?
 }
 
 /// A Deployment whose container `web` runs GitImage `gitimage`.
