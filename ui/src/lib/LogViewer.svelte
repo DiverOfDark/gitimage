@@ -27,6 +27,8 @@
   let rows = $state<Row[]>([]);
   let before = $state<string[]>([]); // clone output
   let after = $state<string[]>([]); // plain lines of the build container
+  /** The build container's lines before the build: readying the BuildKit state volume. */
+  let prelude = $state<string[]>([]);
   let status = $state('connecting');
   let end = $state<{ phase: string; message?: string | null } | null>(null);
   let lost = $state(false);
@@ -83,6 +85,7 @@
       rows = [];
       before = [];
       after = [];
+      prelude = [];
       status = 'connecting';
       end = null;
       lost = false;
@@ -98,7 +101,15 @@
         if (follow) tick().then(() => pane?.scrollTo({ top: pane.scrollHeight }));
       });
     on('status', (d) => (status = d.detail));
-    on('text', (d) => (d.source === 'clone' ? before : after).push(d.text));
+    on('text', (d) => {
+      if (d.source === 'clone') before.push(d.text);
+      // state.sh's report (shown in the Build cache panel) ends its preparation: what it said
+      // until then belongs above the build, not under it where the build's own errors go.
+      else if (d.text.startsWith('gitimage-state ')) {
+        prelude = after;
+        after = [];
+      } else after.push(d.text);
+    });
     on('build', apply);
     on('end', (d) => {
       end = d;
@@ -179,6 +190,9 @@
   <div bind:this={pane} {onscroll} class="max-h-[70vh] min-h-64 overflow-y-auto font-mono text-[0.8125rem] leading-[1.55]">
     {#if before.length}
       <pre class="border-b border-log-line px-4 py-2.5 whitespace-pre-wrap text-log-muted">{before.join('\n')}</pre>
+    {/if}
+    {#if prelude.length}
+      <pre class="border-b border-log-line px-4 py-2.5 break-words whitespace-pre-wrap text-log-muted">{prelude.join('\n')}</pre>
     {/if}
 
     {#each rows as r, i (r.id)}
@@ -272,7 +286,7 @@
           Load the log again
         </button>
       </div>
-    {:else if live && !rows.length && !before.length}
+    {:else if live && !rows.length && !before.length && !prelude.length && !after.length}
       <p class="px-4 py-10 text-center font-sans text-sm text-log-muted">{status || 'Waiting for output'}…</p>
     {/if}
   </div>

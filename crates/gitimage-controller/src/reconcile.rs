@@ -822,6 +822,16 @@ enum Finished {
 /// The error line of a build's output (the BuildKit container's termination message holds its
 /// last lines): the "no space left" one, else the last naming an error, else the last line.
 /// Progress JSON and `state.sh` reports are skipped.
+/// What the build printed: the log after `state.sh`'s `gitimage-state` line, which ends its
+/// preparation of the state volume. A prune that failed on a full volume printed "no space left
+/// on device" there, and that must not pass for the build running out of space.
+fn build_output(log: &str) -> &str {
+    match log.rfind("gitimage-state ") {
+        Some(at) => log[at..].split_once('\n').map_or("", |(_, rest)| rest),
+        None => log,
+    }
+}
+
 fn error_line(log: &str) -> Option<String> {
     let lines: Vec<&str> = log
         .lines()
@@ -942,7 +952,8 @@ async fn inspect_finished(
                             .get(u)
                             .and_then(|p| p.error.clone())
                     });
-                    if let Some(line) = [Some(msg.as_str()), reported.as_deref()]
+                    let output = build_output(&msg);
+                    if let Some(line) = [Some(output), reported.as_deref()]
                         .into_iter()
                         .flatten()
                         .flat_map(str::lines)
@@ -967,7 +978,7 @@ async fn inspect_finished(
                             .into(),
                         ),
                         // BuildKit's own report, if any, replaces it (see `reconcile_inner`).
-                        message: error_line(&msg).map(|l| truncate(&l, 512)),
+                        message: error_line(output).map(|l| truncate(&l, 512)),
                         ..record(sha, BuildOutcome::Failed)
                     })
                 }
@@ -2076,6 +2087,21 @@ mod tests {
             )
         );
         assert_eq!(error_line("one\ntwo\n").as_deref(), Some("two"));
+        // The prune failed on a full volume, the volume was emptied, then the build failed on
+        // its own: that is not running out of space.
+        let after_prune = format!(
+            "{full}gitimage: emptying the BuildKit state volume: under 5% of it was free after pruning\n\
+            gitimage-state {{\"sizeBytes\":1}}\n\
+            error: failed to solve: dockerfile parse error on line 3\n"
+        );
+        let output = build_output(&after_prune);
+        assert!(!output.lines().any(is_no_space));
+        assert_eq!(
+            error_line(output).as_deref(),
+            Some("error: failed to solve: dockerfile parse error on line 3")
+        );
+        // No state.sh line (state.sh gave up, or no persistent state): the whole log counts.
+        assert_eq!(build_output(full), full);
         assert_eq!(error_line("{}\n\n"), None);
     }
 

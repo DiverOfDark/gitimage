@@ -227,6 +227,12 @@ async function streamLogs(req: IncomingMessage, res: ServerResponse, mode: 'live
   await pace(900);
   send('text', { source: 'clone', text: `INFO checked out sha=${R.storeNew} files=1412` });
   await pace(600);
+  // What state.sh prints before the build: shown above it, muted.
+  send('text', { source: 'buildkit', text: 'gitimage: BuildKit state: it uses 31.2GB of 42.9GB; pruning to leave 10.7GB free (recent builds grew it by up to 6.1GB)' });
+  send('text', { source: 'buildkit', text: 'gitimage: pruned 12 layers, 2104.2MB' });
+  send('text', { source: 'buildkit', text: 'gitimage: starting the build with 13.8GB free' });
+  send('text', { source: 'buildkit', text: 'gitimage-state {"sizeBytes":42949672960,"usedBytes":29100000000,"freeBytes":13849672960,"prunedBytes":2104200000,"wantFreeBytes":10737418240,"peakBytes":6100000000,"emptied":"","sharedFilesystem":false}' });
+  await pace(300);
   let clock = Date.now() - (mode === 'live' ? 0 : 20 * MIN);
   const failAt = mode === 'failed' ? 9 : -1;
   for (const [i, s] of SCRIPT.entries()) {
