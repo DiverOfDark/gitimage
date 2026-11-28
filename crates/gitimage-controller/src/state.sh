@@ -75,7 +75,7 @@ pruned=/tmp/gitimage-pruned
 freed=0
 if buildctl-daemonless.sh prune --all --format '{{json .}}' \
 	--keep-storage-min="$(mb "$reserved")" --keep-storage="$(mb "$max_used")" \
-	--free-storage="$(mb "$want")" >"$pruned"; then
+	--free-storage="$(mb "$want")" >"$pruned" 2>"$pruned.err"; then
 	# What went, by kind: cache mounts going on every build mean the volume is too small.
 	awk '
 		match($0, /"size":[0-9]+/) { s = substr($0, RSTART + 7, RLENGTH - 7) } !RSTART { next }
@@ -89,9 +89,10 @@ if buildctl-daemonless.sh prune --all --format '{{json .}}' \
 	' "$pruned" >&2
 	freed=$(awk 'match($0, /"size":[0-9]+/) { t += substr($0, RSTART + 7, RLENGTH - 7) } END { printf "%.0f\n", t }' "$pruned")
 else
-	log "pruning the BuildKit state failed"
+	# buildkitd's whole startup log is noise here: its last word says why.
+	log "pruning the BuildKit state failed: $(grep -v "can't kill" "$pruned.err" | tail -n 1)"
 fi
-rm -f "$pruned"
+rm -f "$pruned" "$pruned.err"
 low && empty "under 5% of it was free after pruning"
 if low; then
 	if [ "$shared" = true ]; then
