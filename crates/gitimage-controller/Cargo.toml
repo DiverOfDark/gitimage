@@ -21,7 +21,7 @@ chrono = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
 json-patch = { workspace = true }
-jsonwebtoken = { version = "11.1.0", default-features = false, features = ["rust_crypto"] }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 prometheus-client = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

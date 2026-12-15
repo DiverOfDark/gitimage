@@ -21,12 +21,9 @@ pub enum TokenError {
 /// Signs `claims` with `key` (32+ random bytes from Secret `gitimage-push-token-key`).
 pub fn sign(key: &[u8], claims: &Claims) -> Result<String, TokenError> {
     let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
-    jsonwebtoken::encode(
-        &header,
-        claims,
-        &jsonwebtoken::EncodingKey::from_secret(key),
-    )
-    .map_err(|e| TokenError::Invalid(e.to_string()))
+    let key = jsonwebtoken::EncodingKey::from_secret(key)
+        .map_err(|e| TokenError::Invalid(e.to_string()))?;
+    jsonwebtoken::encode(&header, claims, &key).map_err(|e| TokenError::Invalid(e.to_string()))
 }
 
 /// Verifies signature and expiry. Scope and Job liveness are checked by the caller.
@@ -34,13 +31,11 @@ pub fn verify(key: &[u8], token: &str) -> Result<Claims, TokenError> {
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.set_required_spec_claims(&["exp"]);
     validation.leeway = 30;
-    jsonwebtoken::decode::<Claims>(
-        token,
-        &jsonwebtoken::DecodingKey::from_secret(key),
-        &validation,
-    )
-    .map(|d| d.claims)
-    .map_err(|e| TokenError::Invalid(e.to_string()))
+    let key = jsonwebtoken::DecodingKey::from_secret(key)
+        .map_err(|e| TokenError::Invalid(e.to_string()))?;
+    jsonwebtoken::decode::<Claims>(token, &key, &validation)
+        .map(|d| d.claims)
+        .map_err(|e| TokenError::Invalid(e.to_string()))
 }
 
 #[cfg(test)]
