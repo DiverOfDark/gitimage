@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{CloneRequest, Credentials, GitClient, GixClient};
+use crate::{CaBundle, CloneRequest, Credentials, GitClient, GixClient};
 
 struct Sshd {
     pid_file: PathBuf,
@@ -165,7 +165,7 @@ async fn sshd_end_to_end() {
             };
             let _ = std::fs::remove_file(&log);
             let refs = client
-                .list_refs(&url, &creds, "main")
+                .list_refs(&url, &creds, &CaBundle::default(), "main")
                 .await
                 .unwrap_or_else(|e| panic!("{url} with {t} host key: {e}"));
             assert_eq!(crate::resolve(&refs, "main").unwrap().sha, tip);
@@ -187,6 +187,7 @@ async fn sshd_end_to_end() {
             .clone_commit(CloneRequest {
                 url: url.clone(),
                 creds: creds.clone(),
+                ca: CaBundle::default(),
                 sha: sha.clone(),
                 dest: dest.clone(),
                 context: "app".into(),
@@ -206,7 +207,7 @@ async fn sshd_end_to_end() {
             w.display()
         );
         let err = client
-            .list_refs(&missing, &creds, "main")
+            .list_refs(&missing, &creds, &CaBundle::default(), "main")
             .await
             .unwrap_err();
         assert!(

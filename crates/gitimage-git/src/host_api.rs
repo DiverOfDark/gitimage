@@ -3,14 +3,14 @@
 //! `None` (logged at debug) and the caller falls back to the in-Job check.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use reqwest::{RequestBuilder, Url};
 use serde::Deserialize;
 
 use crate::gix_client::context_components;
-use crate::{Credentials, is_full_sha};
+use crate::{CaBundle, Credentials, is_full_sha};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Bounds the pages read from one GitLab tree listing.
@@ -104,15 +104,33 @@ impl HostApi {
             .user_agent(concat!("gitimage/", env!("CARGO_PKG_VERSION")))
     }
 
-    fn shared() -> &'static Self {
-        static API: OnceLock<HostApi> = OnceLock::new();
-        API.get_or_init(|| {
-            let client = Self::client_builder()
-                .https_only(true)
-                .build()
-                .unwrap_or_default();
-            Self::new(client, "https://api.github.com", false)
-        })
+    fn for_ca(ca: &CaBundle) -> Option<Self> {
+        let client = ca
+            .apply(Self::client_builder().https_only(true))
+            .build()
+            .map_err(|e| tracing::debug!("host API client: {e}"))
+            .ok()?;
+        Some(Self::new(client, "https://api.github.com", false))
+    }
+
+    /// The client for remotes whose certificates chain to `ca` or a system root: one per CA
+    /// bundle, kept for the few bundles in use (a changed bundle replaces its entry over time).
+    fn shared(ca: &CaBundle) -> Option<Arc<Self>> {
+        const MAX_BUNDLES: usize = 16;
+        static APIS: OnceLock<Mutex<HashMap<String, Arc<HostApi>>>> = OnceLock::new();
+        let mut apis = APIS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(api) = apis.get(ca.pem()) {
+            return Some(api.clone());
+        }
+        let api = Arc::new(Self::for_ca(ca)?);
+        if apis.len() >= MAX_BUNDLES {
+            apis.retain(|pem, _| pem.is_empty());
+        }
+        apis.insert(ca.pem().to_owned(), api.clone());
+        Some(api)
     }
 
     async fn kind(&self, repo: &RepoUrl) -> Option<Kind> {
@@ -428,10 +446,11 @@ pub(crate) fn tree_id(entries: &[(String, String, String)]) -> Result<String, St
 pub(crate) async fn context_tree(
     url: &str,
     creds: &Credentials,
+    ca: &CaBundle,
     sha: &str,
     context: &str,
 ) -> Option<String> {
-    HostApi::shared()
+    HostApi::shared(ca)?
         .context_tree(url, creds, sha, context)
         .await
         .unwrap_or_else(|why| {
@@ -747,12 +766,19 @@ mod tests {
         let url = "https://github.com/moby/buildkit.git";
         let sha = "8c579433824224dc64a158cf8734495b6e2b186a";
         // `git rev-parse <sha>^{tree}` and `<sha>:frontend/dockerfile`
-        let root = context_tree(url, &Credentials::None, sha, ".").await;
+        let root = context_tree(url, &Credentials::None, &CaBundle::default(), sha, ".").await;
         assert_eq!(
             root.as_deref(),
             Some("4437a69fcfa1c393ae2bd7b2ab6b4625ef46a2ed")
         );
-        let nested = context_tree(url, &Credentials::None, sha, "frontend/dockerfile").await;
+        let nested = context_tree(
+            url,
+            &Credentials::None,
+            &CaBundle::default(),
+            sha,
+            "frontend/dockerfile",
+        )
+        .await;
         assert_eq!(
             nested.as_deref(),
             Some("4c5fa36237c369c3e0cfddc1fe9aa3116e018a2c")

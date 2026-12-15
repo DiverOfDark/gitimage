@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use gitimage_api::config::{CacheMode, Config, IsolationMode};
-use gitimage_api::{GitImage, Resources, keys};
+use gitimage_api::{CaBundleObject, GitImage, Resources, keys};
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     AppArmorProfile, Capabilities, ConfigMap, ConfigMapVolumeSource, Container,
@@ -58,6 +58,8 @@ impl BuildkitLayout {
     }
 }
 const GIT_CREDS_DIR: &str = "/etc/gitimage/git";
+/// Where the clone init container finds `caBundle`'s key, as `ca.crt`.
+const GIT_CA_DIR: &str = "/etc/gitimage/git-ca";
 const SECRETS_DIR: &str = "/run/secrets";
 /// Written by the clone init container (`--meta-dir`), read by the BuildKit container.
 const META_DIR: &str = "/etc/gitimage/meta";
@@ -781,6 +783,42 @@ pub fn build_job(gi: &GitImage, cfg: &Config, p: &BuildParams) -> Job {
         clone_mounts.push(mount("git-credentials", GIT_CREDS_DIR, true));
         clone_args.push(format!("--credentials-dir={GIT_CREDS_DIR}"));
     }
+    // The controller has checked the source and filled in its key (`start_build`).
+    if let Some(Ok(source)) = gi.spec.ca_bundle.as_ref().map(|c| c.object()) {
+        let items = |key: Option<&str>| {
+            Some(vec![KeyToPath {
+                key: key.unwrap_or_default().to_owned(),
+                path: "ca.crt".into(),
+                mode: None,
+            }])
+        };
+        let (config_map, secret) = match source {
+            CaBundleObject::ConfigMap { name, key } => (
+                Some(ConfigMapVolumeSource {
+                    name: name.to_owned(),
+                    items: items(key),
+                    ..Default::default()
+                }),
+                None,
+            ),
+            CaBundleObject::Secret { name, key } => (
+                None,
+                Some(SecretVolumeSource {
+                    secret_name: Some(name.to_owned()),
+                    items: items(key),
+                    ..Default::default()
+                }),
+            ),
+        };
+        volumes.push(Volume {
+            name: "git-ca".into(),
+            config_map,
+            secret,
+            ..Default::default()
+        });
+        clone_mounts.push(mount("git-ca", GIT_CA_DIR, true));
+        clone_args.push(format!("--ca-bundle={GIT_CA_DIR}/ca.crt"));
+    }
     let clone = Container {
         name: "clone".into(),
         image: Some(p.gitimage_image.clone()),
@@ -1138,6 +1176,96 @@ build:
     #[test]
     fn job_snapshot() {
         insta::assert_yaml_snapshot!(build_job(&gitimage(), &config(), &params()));
+    }
+
+    #[test]
+    fn ca_bundle_reaches_only_the_clone() {
+        use gitimage_api::{CaBundleSource, ConfigMapKeyRef, SecretKeyRef};
+        let none = build_job(&gitimage(), &config(), &params());
+        let pod = none.spec.unwrap().template.spec.unwrap();
+        assert!(!pod.volumes.unwrap().iter().any(|v| v.name == "git-ca"));
+        let clone = &pod.init_containers.unwrap()[0];
+        assert!(
+            !clone
+                .args
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|a| a.starts_with("--ca-bundle"))
+        );
+
+        for source in [
+            CaBundleSource {
+                config_map_key_ref: Some(ConfigMapKeyRef {
+                    name: "git-ca".into(),
+                    key: Some("bundle.pem".into()),
+                }),
+                secret_key_ref: None,
+            },
+            CaBundleSource {
+                config_map_key_ref: None,
+                secret_key_ref: Some(SecretKeyRef {
+                    name: "git-ca".into(),
+                    key: Some("bundle.pem".into()),
+                }),
+            },
+        ] {
+            let mut gi = gitimage();
+            gi.spec.ca_bundle = Some(source.clone());
+            let pod = build_job(&gi, &config(), &params())
+                .spec
+                .unwrap()
+                .template
+                .spec
+                .unwrap();
+            let vol = pod
+                .volumes
+                .unwrap()
+                .into_iter()
+                .find(|v| v.name == "git-ca")
+                .expect("git-ca volume");
+            let items = match (&vol.config_map, &vol.secret) {
+                (Some(cm), None) => {
+                    assert_eq!(cm.name, "git-ca");
+                    assert!(source.config_map_key_ref.is_some());
+                    cm.items.clone()
+                }
+                (None, Some(sec)) => {
+                    assert_eq!(sec.secret_name.as_deref(), Some("git-ca"));
+                    assert!(source.secret_key_ref.is_some());
+                    sec.items.clone()
+                }
+                other => panic!("git-ca is neither a ConfigMap nor a Secret: {other:?}"),
+            };
+            assert_eq!(
+                items,
+                Some(vec![KeyToPath {
+                    key: "bundle.pem".into(),
+                    path: "ca.crt".into(),
+                    mode: None,
+                }])
+            );
+            let clone = &pod.init_containers.as_ref().unwrap()[0];
+            assert!(
+                clone
+                    .args
+                    .as_ref()
+                    .unwrap()
+                    .contains(&"--ca-bundle=/etc/gitimage/git-ca/ca.crt".to_string())
+            );
+            let mounts = clone.volume_mounts.as_ref().unwrap();
+            let m = mounts.iter().find(|m| m.name == "git-ca").unwrap();
+            assert_eq!(m.mount_path, "/etc/gitimage/git-ca");
+            assert_eq!(m.read_only, Some(true));
+            // the build never sees it
+            for c in &pod.containers {
+                assert!(
+                    !c.volume_mounts.iter().flatten().any(|m| m.name == "git-ca"),
+                    "{}",
+                    c.name
+                );
+            }
+        }
     }
 
     #[test]

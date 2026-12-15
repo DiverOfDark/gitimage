@@ -11,7 +11,7 @@ use base64::Engine as _;
 use gitimage_api::{GitImage, GitImageSpec};
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{Namespace, Pod, Secret};
+use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Pod, Secret};
 use kube::api::{Api, DeleteParams, ListParams, PostParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Client, Config, ResourceExt};
@@ -20,6 +20,8 @@ use serde_json::json;
 pub const GITEA: &str = "http://127.0.0.1:3300";
 /// How pods and the controller reach Gitea (docker network `kind`).
 pub const GITEA_IN_CLUSTER: &str = "http://e2e-gitea:3000";
+/// The same Gitea over https, with a certificate from a CA no system trusts (`hack/e2e/up.sh`).
+pub const GITEA_TLS_IN_CLUSTER: &str = "https://e2e-gitea-tls:3443";
 pub const GITEA_USER: &str = "e2e";
 pub const GITEA_PASSWORD: &str = "e2e-password";
 pub const REGISTRY: &str = "http://127.0.0.1:5001";
@@ -246,6 +248,19 @@ impl Gitea {
     pub fn https_url(repo: &str) -> String {
         format!("{GITEA_IN_CLUSTER}/{GITEA_USER}/{repo}.git")
     }
+
+    /// The repo over https, its certificate signed by [`gitea_ca`].
+    pub fn tls_url(repo: &str) -> String {
+        format!("{GITEA_TLS_IN_CLUSTER}/{GITEA_USER}/{repo}.git")
+    }
+}
+
+/// The PEM certificate of the CA that signed Gitea's https certificate.
+pub fn gitea_ca() -> anyhow::Result<String> {
+    let path = std::env::var("E2E_GITEA_CA")
+        .map(Into::into)
+        .unwrap_or_else(|_| repo_root().join("hack/.e2e/gitea-ca.pem"));
+    std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
 }
 
 /// Creates a GitImage from a YAML spec.
@@ -374,6 +389,29 @@ pub async fn create_secret(ns: &TestNs, name: &str, data: &[(&str, &str)]) -> an
     };
     ns.api::<Secret>()
         .create(&PostParams::default(), &s)
+        .await?;
+    Ok(())
+}
+
+pub async fn create_configmap(
+    ns: &TestNs,
+    name: &str,
+    data: &[(&str, &str)],
+) -> anyhow::Result<()> {
+    let cm = ConfigMap {
+        metadata: kube::core::ObjectMeta {
+            name: Some(name.into()),
+            ..Default::default()
+        },
+        data: Some(
+            data.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<BTreeMap<_, _>>(),
+        ),
+        ..Default::default()
+    };
+    ns.api::<ConfigMap>()
+        .create(&PostParams::default(), &cm)
         .await?;
     Ok(())
 }

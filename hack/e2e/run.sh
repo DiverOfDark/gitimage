@@ -25,6 +25,7 @@ esac
 ./hack/e2e/image.sh
 ./hack/e2e/install.sh "$STORAGE" "$ISOLATION"
 export E2E_KUBECONFIG="$PWD/hack/.kubeconfig"
+export E2E_GITEA_CA="$PWD/hack/.e2e/gitea-ca.pem"
 if [ -n "${E2E_TEST_BIN:-}" ]; then
   "$E2E_TEST_BIN" --ignored --test-threads 9   # prebuilt by the pipeline's build job
 else

@@ -125,6 +125,40 @@ spec:
                       type: object
                     type: array
                 type: object
+              caBundle:
+                description: |-
+                  PEM certificate authorities to trust for an https `url`, on top of the system's: one
+                  key of a ConfigMap or a Secret in the same namespace. For a git server whose
+                  certificate a private CA signed.
+                nullable: true
+                properties:
+                  configMapKeyRef:
+                    nullable: true
+                    properties:
+                      key:
+                        description: >-
+                          Key inside the ConfigMap; may be left out when the ConfigMap has exactly one
+                          key.
+                        nullable: true
+                        type: string
+                      name:
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  secretKeyRef:
+                    nullable: true
+                    properties:
+                      key:
+                        description: Key inside the Secret; may be left out when the Secret has exactly one key.
+                        nullable: true
+                        type: string
+                      name:
+                        type: string
+                    required:
+                    - name
+                    type: object
+                type: object
               interval:
                 default: 5m
                 description: Poll interval, e.g. `5m`. A push webhook also triggers a check.

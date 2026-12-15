@@ -4,6 +4,7 @@
 .vscode/
 /hack/bin
 /hack/.kubeconfig
+/hack/.e2e
 /docs/book
 /ui/node_modules
 /ui/dist/*
