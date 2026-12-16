@@ -32,6 +32,11 @@ pub struct GitImageSpec {
     /// `username` + `password` for https.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<SecretRef>,
+    /// PEM certificate authorities to trust for an https `url`, on top of the system's: one
+    /// key of a ConfigMap or a Secret in the same namespace. For a git server whose
+    /// certificate a private CA signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_bundle: Option<CaBundleSource>,
     #[serde(default)]
     pub build: BuildSpec,
     /// Poll interval, e.g. `5m`. A push webhook also triggers a check.
@@ -68,6 +73,58 @@ pub struct SecretKeyRef {
     /// Key inside the Secret; may be left out when the Secret has exactly one key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConfigMapKeyRef {
+    pub name: String,
+    /// Key inside the ConfigMap; may be left out when the ConfigMap has exactly one key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// Where a CA bundle is: set exactly one of the two.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaBundleSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_map_key_ref: Option<ConfigMapKeyRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_key_ref: Option<SecretKeyRef>,
+}
+
+/// The object a [`CaBundleSource`] names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaBundleObject<'a> {
+    ConfigMap { name: &'a str, key: Option<&'a str> },
+    Secret { name: &'a str, key: Option<&'a str> },
+}
+
+impl CaBundleSource {
+    /// The one object it names; an error when it names none or both.
+    pub fn object(&self) -> Result<CaBundleObject<'_>, &'static str> {
+        match (&self.config_map_key_ref, &self.secret_key_ref) {
+            (Some(c), None) => Ok(CaBundleObject::ConfigMap {
+                name: &c.name,
+                key: c.key.as_deref(),
+            }),
+            (None, Some(s)) => Ok(CaBundleObject::Secret {
+                name: &s.name,
+                key: s.key.as_deref(),
+            }),
+            _ => Err("caBundle needs exactly one of configMapKeyRef and secretKeyRef"),
+        }
+    }
+
+    /// Sets the key, once the controller has found the only one.
+    pub fn set_key(&mut self, key: String) {
+        if let Some(c) = &mut self.config_map_key_ref {
+            c.key = Some(key);
+        } else if let Some(s) = &mut self.secret_key_ref {
+            s.key = Some(key);
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
@@ -381,6 +438,34 @@ interval: 5m
         assert_eq!(spec.secret_ref.unwrap().name, "myapp-git");
         assert_eq!(spec.build.secrets[0].id, "npmrc");
         assert_eq!(spec.build.args.len(), 2);
+    }
+
+    #[test]
+    fn ca_bundle_names_one_object() {
+        let spec: GitImageSpec = serde_saphyr::from_str(
+            "url: https://git.example.com/you/app.git\ncaBundle: { configMapKeyRef: { name: git-ca, key: ca.crt } }",
+        )
+        .unwrap();
+        let mut ca = spec.ca_bundle.unwrap();
+        assert_eq!(
+            ca.object(),
+            Ok(CaBundleObject::ConfigMap {
+                name: "git-ca",
+                key: Some("ca.crt")
+            })
+        );
+        let only: CaBundleSource =
+            serde_saphyr::from_str("secretKeyRef: { name: git-ca }").unwrap();
+        assert_eq!(
+            only.object(),
+            Ok(CaBundleObject::Secret {
+                name: "git-ca",
+                key: None
+            })
+        );
+        ca.secret_key_ref = only.secret_key_ref;
+        assert!(ca.object().is_err(), "both");
+        assert!(CaBundleSource::default().object().is_err(), "neither");
     }
 
     #[test]

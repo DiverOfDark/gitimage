@@ -15,7 +15,7 @@ use tokio::runtime::Handle;
 
 use crate::ssh::{SshTransport, is_ssh};
 use crate::{
-    CloneOutcome, CloneRequest, Credentials, GitClient, GitError, RemoteRef, is_full_sha,
+    CaBundle, CloneOutcome, CloneRequest, Credentials, GitClient, GitError, RemoteRef, is_full_sha,
     refs::ls_refs_prefixes,
 };
 
@@ -27,13 +27,15 @@ impl GitClient for GixClient {
         &self,
         url: &str,
         creds: &Credentials,
+        ca: &CaBundle,
         wanted: &str,
     ) -> Result<Vec<RemoteRef>, GitError> {
         let url = url.to_string();
         let creds = creds.clone();
+        let ca = ca.clone();
         let wanted = wanted.to_string();
         let rt = Handle::current();
-        tokio::task::spawn_blocking(move || list_refs_blocking(rt, &url, &creds, &wanted))
+        tokio::task::spawn_blocking(move || list_refs_blocking(rt, &url, &creds, &ca, &wanted))
             .await
             .map_err(|e| GitError::Remote(format!("ls-refs task: {e}")))?
     }
@@ -49,10 +51,11 @@ impl GitClient for GixClient {
         &self,
         url: &str,
         creds: &Credentials,
+        ca: &CaBundle,
         sha: &str,
         context: &str,
     ) -> Result<Option<String>, GitError> {
-        Ok(crate::host_api::context_tree(url, creds, sha, context).await)
+        Ok(crate::host_api::context_tree(url, creds, ca, sha, context).await)
     }
 }
 
@@ -82,12 +85,13 @@ fn local_err(e: impl std::error::Error + 'static) -> GitError {
 type BoxedTransport = Box<dyn Transport + Send>;
 
 /// Connects `remote` over ssh (russh) or https (gix/reqwest, with a credentials callback
-/// answering from `creds`).
+/// answering from `creds`, trusting `ca` on top of the system roots).
 fn connect<'r, 'repo>(
     rt: Handle,
     remote: &'r gix::Remote<'repo>,
     url: &str,
     creds: &Credentials,
+    ca: &CaBundle,
 ) -> Result<gix::remote::Connection<'r, 'static, 'repo, BoxedTransport>, GitError> {
     if is_ssh(url) {
         let Credentials::Ssh {
@@ -107,7 +111,10 @@ fn connect<'r, 'repo>(
             "{url} is not an ssh url but the git secret holds ssh credentials"
         )));
     }
-    let connection = remote.connect(Direction::Fetch).map_err(remote_err)?;
+    let mut connection = remote.connect(Direction::Fetch).map_err(remote_err)?;
+    if !ca.is_empty() {
+        connection = connection.with_transport_options(http_options_trusting(remote, url, ca)?);
+    }
     let account = match creds {
         Credentials::Https { username, password } => Some((username.clone(), password.clone())),
         _ => None,
@@ -127,10 +134,34 @@ fn connect<'r, 'repo>(
     )
 }
 
+/// gix's http options for `url` from the repository's configuration, with a reqwest client
+/// that also trusts `ca`. gix's reqwest transport reads no CA setting of its own.
+fn http_options_trusting(
+    remote: &gix::Remote<'_>,
+    url: &str,
+    ca: &CaBundle,
+) -> Result<Box<dyn std::any::Any>, GitError> {
+    use gix::protocol::transport::client::blocking_io::http;
+    let mut options = remote
+        .repo()
+        .transport_options(url, None)
+        .map_err(|e| GitError::Local(format!("http options for {url}: {e}")))?
+        .and_then(|o| o.downcast::<http::Options>().ok())
+        .unwrap_or_default();
+    let ca = ca.clone();
+    let backend = http::reqwest::Options {
+        configure_client: Some(Box::new(move |b| Ok(ca.apply_blocking(b)))),
+        configure_request: None,
+    };
+    options.backend = Some(std::sync::Arc::new(std::sync::Mutex::new(backend)));
+    Ok(options)
+}
+
 fn list_refs_blocking(
     rt: Handle,
     url: &str,
     creds: &Credentials,
+    ca: &CaBundle,
     wanted: &str,
 ) -> Result<Vec<RemoteRef>, GitError> {
     let prefixes = ls_refs_prefixes(wanted);
@@ -146,7 +177,7 @@ fn list_refs_blocking(
         .with_fetch_tags(Tags::None)
         .with_refspecs(specs.iter().map(String::as_str), Direction::Fetch)
         .map_err(remote_err)?;
-    let connection = connect(rt, &remote, url, creds)?;
+    let connection = connect(rt, &remote, url, creds, ca)?;
     let (map, _handshake) = connection
         .ref_map(gix::progress::Discard, Default::default())
         .map_err(remote_err)?;
@@ -244,7 +275,7 @@ fn fetch_and_checkout(
         .with_fetch_tags(Tags::None)
         .with_refspecs([sha], Direction::Fetch)
         .map_err(remote_err)?;
-    let connection = connect(rt, &remote, &req.url, &req.creds)?;
+    let connection = connect(rt, &remote, &req.url, &req.creds, &req.ca)?;
     let options = gix::remote::ref_map::Options {
         extra_refspecs: vec![
             gix::refspec::parse(
@@ -386,7 +417,7 @@ mod tests {
         let client = GixClient;
         let url = "https://github.com/moby/buildkit.git";
         let tag = client
-            .list_refs(url, &Credentials::None, "v0.34.2")
+            .list_refs(url, &Credentials::None, &CaBundle::default(), "v0.34.2")
             .await
             .unwrap();
         let resolved = crate::resolve(&tag, "v0.34.2").unwrap();
@@ -394,7 +425,7 @@ mod tests {
         // annotated tag: the peeled commit, not the tag object a1b68eb
         assert_eq!(resolved.sha, "8c579433824224dc64a158cf8734495b6e2b186a");
         let master = client
-            .list_refs(url, &Credentials::None, "master")
+            .list_refs(url, &Credentials::None, &CaBundle::default(), "master")
             .await
             .unwrap();
         assert!(crate::resolve(&master, "master").unwrap().movable);
@@ -411,6 +442,7 @@ mod tests {
         let req = CloneRequest {
             url: "https://github.com/moby/buildkit.git".into(),
             creds: Credentials::None,
+            ca: CaBundle::default(),
             sha: sha.into(),
             dest: dir.path().join("src"),
             context: "frontend/dockerfile".into(),

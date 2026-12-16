@@ -14,6 +14,7 @@ DH=${E2E_DOCKERHUB_PREFIX:-docker.io/}
 GITEA_IMAGE=${GITEA_IMAGE:-${DH}gitea/gitea:1.27-rootless}
 S3_IMAGE=${S3_IMAGE:-${DH}chrislusf/seaweedfs:4.50}
 REGISTRY_IMAGE=${REGISTRY_IMAGE:-${DH}library/registry:3}
+NGINX_IMAGE=${NGINX_IMAGE:-${DH}library/nginx:1.30-alpine}
 KIND_NODE_IMAGE=${KIND_NODE_IMAGE:-${DH}kindest/node:v1.37.0}
 
 if ! kind get clusters | grep -qx "$CLUSTER"; then
@@ -43,6 +44,37 @@ run_once e2e-gitea -p 127.0.0.1:3300:3000 -p 127.0.0.1:2222:2222 \
   -e GITEA__server__SSH_DOMAIN=e2e-gitea -e GITEA__server__SSH_PORT=2222 -e GITEA__server__START_SSH_SERVER=true \
   -e GITEA__webhook__ALLOWED_HOST_LIST='*' -e GITEA__repository__DEFAULT_BRANCH=main \
   -e GITEA__database__DB_TYPE=sqlite3 "$GITEA_IMAGE"
+# Gitea again over https at e2e-gitea-tls:3443, its certificate from a CA of this environment
+# that no system trusts (hack/.e2e/gitea-ca.pem): for GitImages with `caBundle`.
+tls=hack/.e2e
+if [ ! -f "$tls/gitea-ca.pem" ]; then
+  mkdir -p "$tls"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 \
+    -subj /CN=gitimage-e2e-ca -keyout "$tls/gitea-ca.key" -out "$tls/gitea-ca.pem" 2>/dev/null
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=e2e-gitea-tls \
+    -keyout "$tls/gitea-tls.key" -out "$tls/gitea-tls.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:e2e-gitea-tls\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' > "$tls/gitea-tls.ext"
+  openssl x509 -req -in "$tls/gitea-tls.csr" -CA "$tls/gitea-ca.pem" -CAkey "$tls/gitea-ca.key" \
+    -CAcreateserial -days 30 -extfile "$tls/gitea-tls.ext" -out "$tls/gitea-tls.pem" 2>/dev/null
+  chmod 644 "$tls/gitea-tls.key"
+  cat > "$tls/nginx.conf" <<'NGINX'
+events {}
+http {
+  server {
+    listen 3443 ssl;
+    ssl_certificate /tls/gitea-tls.pem;
+    ssl_certificate_key /tls/gitea-tls.key;
+    client_max_body_size 0;
+    location / {
+      proxy_pass http://e2e-gitea:3000;
+      proxy_request_buffering off;
+      proxy_buffering off;
+    }
+  }
+}
+NGINX
+fi
+run_once e2e-gitea-tls -v "$PWD/$tls:/tls:ro" -v "$PWD/$tls/nginx.conf:/etc/nginx/nginx.conf:ro" "$NGINX_IMAGE"
 
 # Registry over plain HTTP, and docker.io through the mirror, for containerd on every node.
 for node in $(kind get nodes --name "$CLUSTER"); do

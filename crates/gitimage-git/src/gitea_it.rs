@@ -6,9 +6,8 @@
 //! plus `git`, `openssl`, `ssh-keygen`, `ssh-keyscan` and `curl` on the host; skips without a
 //! container runtime).
 //!
-//! gix never sends credentials over plain http, so Gitea serves https with a throwaway CA. The
-//! https half runs in a child test process with `SSL_CERT_FILE` pointing at that CA (the
-//! platform verifier reads it at first use; the parent can't set env vars: no `unsafe`).
+//! Gitea serves https with a throwaway CA (gix never sends credentials over plain http), which
+//! the https half trusts through a `CaBundle` only: without it, the same calls fail.
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
@@ -16,13 +15,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::host_api::HostApi;
-use crate::{CloneArgs, CloneRequest, Credentials, GitClient, GixClient, run_clone_cli};
-
-const CHILD_ENV: &str = "GITIMAGE_GITEA_FIXTURE_ENV";
+use crate::{CaBundle, CloneArgs, CloneRequest, Credentials, GitClient, GixClient, run_clone_cli};
 
 struct Fixture {
-    /// Set when this process started the container (and removes it on drop).
-    dir: Option<tempfile::TempDir>,
+    /// The container is removed on drop.
+    dir: tempfile::TempDir,
     env: HashMap<String, String>,
 }
 
@@ -59,7 +56,7 @@ impl Fixture {
         let env = dir.path().join("env");
         let mut f = Self {
             env: HashMap::new(),
-            dir: Some(dir),
+            dir,
         };
         assert!(
             out.status.success(),
@@ -103,11 +100,9 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        if let Some(dir) = &self.dir {
-            let _ = Command::new(Self::script())
-                .args(["down", dir.path().to_str().unwrap()])
-                .status();
-        }
+        let _ = Command::new(Self::script())
+            .args(["down", self.dir.path().to_str().unwrap()])
+            .status();
     }
 }
 
@@ -147,12 +142,13 @@ async fn gitea_end_to_end() {
     let tip = fx.get("TIP").to_owned();
     let context_tree = fx.get("CONTEXT_TREE").to_owned();
     let keys: Vec<String> = fx.get("KEYS").split(' ').map(str::to_owned).collect();
+    let none = CaBundle::default();
 
     // ls-refs over ssh with every identity type, plain and hashed known_hosts
     for key in &keys {
         for kh in ["KNOWN_HOSTS", "KNOWN_HOSTS_HASHED"] {
             let refs = client
-                .list_refs(&fx.ssh_url(), &fx.ssh_creds(key, kh), "main")
+                .list_refs(&fx.ssh_url(), &fx.ssh_creds(key, kh), &none, "main")
                 .await
                 .unwrap_or_else(|e| panic!("ssh ls-refs with {key} / {kh}: {e}"));
             let r = crate::resolve(&refs, "main").unwrap();
@@ -173,7 +169,7 @@ async fn gitea_end_to_end() {
     // the right key, but for another host / port
     for other in [format!("github.com {key}"), format!("127.0.0.1 {key}")] {
         let err = client
-            .list_refs(&fx.ssh_url(), &ssh_with_known(other), "main")
+            .list_refs(&fx.ssh_url(), &ssh_with_known(other), &none, "main")
             .await
             .unwrap_err();
         assert!(err.to_string().contains("not in known_hosts"), "{err}");
@@ -184,6 +180,7 @@ async fn gitea_end_to_end() {
         .list_refs(
             &fx.ssh_url(),
             &ssh_with_known(format!("[127.0.0.1]:{} {rsa_pub}", fx.get("SSH_PORT"))),
+            &none,
             "main",
         )
         .await
@@ -207,6 +204,7 @@ async fn gitea_end_to_end() {
         .list_refs(
             &fx.ssh_url(),
             &fx.ssh_creds(stranger_key.to_str().unwrap(), "KNOWN_HOSTS"),
+            &none,
             "main",
         )
         .await
@@ -219,6 +217,7 @@ async fn gitea_end_to_end() {
         &fx,
         &fx.ssh_url(),
         &fx.ssh_creds(&keys[2], "KNOWN_HOSTS"),
+        &none,
         work.path(),
     )
     .await;
@@ -238,6 +237,7 @@ async fn gitea_end_to_end() {
         context: "services/api".into(),
         skip_if_tree: None,
         credentials_dir: Some(secret.clone()),
+        ca_bundle: None,
         meta_dir: Some(meta.clone()),
         termination_log: log.clone(),
     };
@@ -264,42 +264,44 @@ async fn gitea_end_to_end() {
         format!("unchanged {context_tree}")
     );
 
-    // the https half, in a child process trusting the fixture's CA
-    let env_file = fx.dir.as_ref().unwrap().path().join("env");
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "gitea_it::gitea_https_child",
-            "--exact",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env(CHILD_ENV, &env_file)
-        .env("SSL_CERT_FILE", fx.get("CA"))
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && stdout.contains("1 passed"),
-        "https child failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    https_half(&fx, work.path()).await;
 }
 
-/// Runs only when spawned by `gitea_end_to_end`.
-#[tokio::test]
-#[ignore]
-async fn gitea_https_child() {
-    let Some(env) = std::env::var_os(CHILD_ENV) else {
-        eprintln!("SKIP: only runs as a child of gitea_end_to_end");
-        return;
-    };
-    let fx = Fixture {
-        dir: None,
-        env: read_env(Path::new(&env)),
-    };
+/// The https half: the fixture's CA is trusted through a `CaBundle`, and only through it.
+async fn https_half(fx: &Fixture, work: &Path) {
     let client = GixClient;
+    let ca = CaBundle::from_file(Path::new(fx.get("CA"))).unwrap();
+    let none = CaBundle::default();
+    let url = fx.https_url();
+
+    // without the bundle the server's certificate is unknown
+    let err = client
+        .list_refs(&url, &fx.https_creds(), &none, "main")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().to_lowercase().contains("certificate"),
+        "{err}"
+    );
+    let err = client
+        .clone_commit(CloneRequest {
+            url: url.clone(),
+            creds: fx.https_creds(),
+            ca: none.clone(),
+            sha: fx.get("SHA").into(),
+            dest: work.join("untrusted"),
+            context: ".".into(),
+            skip_if_tree: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().to_lowercase().contains("certificate"),
+        "{err}"
+    );
+
     let refs = client
-        .list_refs(&fx.https_url(), &fx.https_creds(), "main")
+        .list_refs(&url, &fx.https_creds(), &ca, "main")
         .await
         .unwrap();
     assert_eq!(crate::resolve(&refs, "main").unwrap().sha, fx.get("TIP"));
@@ -308,19 +310,41 @@ async fn gitea_https_child() {
         username: fx.get("USER").into(),
         password: "wrong".into(),
     };
-    assert!(
-        client
-            .list_refs(&fx.https_url(), &bad, "main")
-            .await
-            .is_err()
-    );
+    assert!(client.list_refs(&url, &bad, &ca, "main").await.is_err());
 
-    let work = tempfile::tempdir().unwrap();
-    check_clones(&fx, &fx.https_url(), &fx.https_creds(), work.path()).await;
+    check_clones(fx, &url, &fx.https_creds(), &ca, &work.join("https")).await;
+
+    // the init container entry point, the bundle and the password from mounted files
+    let secret = work.join("https-secret");
+    std::fs::create_dir(&secret).unwrap();
+    std::fs::write(secret.join("username"), fx.get("USER")).unwrap();
+    std::fs::write(secret.join("password"), fx.get("PASSWORD")).unwrap();
+    let args = CloneArgs {
+        url: url.clone(),
+        sha: fx.get("SHA").into(),
+        dest: work.join("https-cli"),
+        context: "services/api".into(),
+        skip_if_tree: None,
+        credentials_dir: Some(secret),
+        ca_bundle: Some(PathBuf::from(fx.get("CA"))),
+        meta_dir: None,
+        termination_log: work.join("https-termination-log"),
+    };
+    assert_eq!(run_clone_cli(args.clone()).await.unwrap(), 0);
+    assert_checkout(&args.dest);
+    assert!(
+        run_clone_cli(CloneArgs {
+            dest: work.join("https-cli-untrusted"),
+            ca_bundle: None,
+            ..args
+        })
+        .await
+        .is_err()
+    );
 
     // host API (Gitea), token auth
     let api = HostApi::new(
-        HostApi::client_builder().build().unwrap(),
+        ca.apply(HostApi::client_builder()).build().unwrap(),
         "https://unused.invalid",
         false,
     );
@@ -330,30 +354,45 @@ async fn gitea_https_child() {
     };
     let sha = fx.get("SHA");
     assert_eq!(
-        api.context_tree(&fx.https_url(), &token, sha, "services/api")
-            .await,
+        api.context_tree(&url, &token, sha, "services/api").await,
         Ok(Some(fx.get("CONTEXT_TREE").to_owned()))
     );
     assert_eq!(
-        api.context_tree(&fx.https_url(), &token, sha, ".").await,
+        api.context_tree(&url, &token, sha, ".").await,
         Ok(Some(fx.get("ROOT_TREE").to_owned()))
     );
     // private repo without a token: unavailable, not a wrong answer
     assert!(
-        api.context_tree(&fx.https_url(), &Credentials::None, sha, ".")
+        api.context_tree(&url, &Credentials::None, sha, ".")
             .await
             .is_err()
+    );
+    // the controller's entry point picks the client that trusts the bundle
+    assert_eq!(
+        client
+            .context_tree_via_host(&url, &token, &ca, sha, ".")
+            .await
+            .unwrap(),
+        Some(fx.get("ROOT_TREE").to_owned())
+    );
+    assert_eq!(
+        client
+            .context_tree_via_host(&url, &token, &none, sha, ".")
+            .await
+            .unwrap(),
+        None
     );
 }
 
 /// Clone with a nested context (checked out), the skip path, the root context and a
 /// missing context.
-async fn check_clones(fx: &Fixture, url: &str, creds: &Credentials, work: &Path) {
+async fn check_clones(fx: &Fixture, url: &str, creds: &Credentials, ca: &CaBundle, work: &Path) {
     let client = GixClient;
     let context_tree = fx.get("CONTEXT_TREE").to_owned();
     let req = CloneRequest {
         url: url.to_owned(),
         creds: creds.clone(),
+        ca: ca.clone(),
         sha: fx.get("SHA").into(),
         dest: work.join("clone"),
         context: "services/api".into(),

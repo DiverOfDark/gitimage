@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::{CloneRequest, Credentials, GitClient, GixClient};
+use crate::{CaBundle, CloneRequest, Credentials, GitClient, GixClient};
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct CloneArgs {
@@ -28,6 +28,10 @@ pub struct CloneArgs {
     /// `password` as files).
     #[arg(long)]
     pub credentials_dir: Option<PathBuf>,
+    /// PEM file of certificate authorities to trust for an https `--url`, on top of the
+    /// system's.
+    #[arg(long)]
+    pub ca_bundle: Option<PathBuf>,
     /// Directory to write `commit-time` (committer time, unix seconds) into. Kept outside
     /// the build context so it never changes what the Dockerfile sees.
     #[arg(long)]
@@ -44,10 +48,15 @@ pub async fn run_clone_cli(args: CloneArgs) -> anyhow::Result<i32> {
         Some(dir) => Credentials::from_dir(dir)?,
         None => Credentials::None,
     };
+    let ca = match &args.ca_bundle {
+        Some(path) => CaBundle::from_file(path)?,
+        None => CaBundle::default(),
+    };
     let outcome = GixClient
         .clone_commit(CloneRequest {
             url: args.url.clone(),
             creds,
+            ca,
             sha: args.sha.clone(),
             dest: args.dest.clone(),
             context: args.context.clone(),

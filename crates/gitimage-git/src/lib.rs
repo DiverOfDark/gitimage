@@ -1,6 +1,7 @@
 //! Git access for GitImage: ref resolution (pure), credentials from Flux-format Secrets,
 //! and the `GitClient` trait with its gix implementation. No `git` or `ssh` subprocess.
 
+mod ca;
 mod cli;
 mod credentials;
 #[cfg(test)]
@@ -12,6 +13,7 @@ mod ssh;
 #[cfg(test)]
 mod sshd_it;
 
+pub use ca::{CaBundle, CaBundleError};
 pub use cli::{CloneArgs, run_clone_cli};
 pub use credentials::{Credentials, CredentialsError};
 pub use gix_client::GixClient;
@@ -31,11 +33,13 @@ pub enum GitError {
 /// Everything the controller and `gitimage clone` need from git.
 pub trait GitClient: Send + Sync {
     /// Lists the refs that could match `wanted` (protocol v2 `ls-refs`, prefix-filtered).
-    /// Returns nothing for a full sha: there is nothing to list.
+    /// Returns nothing for a full sha: there is nothing to list. An https remote's certificate
+    /// may chain to `ca` as well as to a system root.
     fn list_refs(
         &self,
         url: &str,
         creds: &Credentials,
+        ca: &CaBundle,
         wanted: &str,
     ) -> impl std::future::Future<Output = Result<Vec<RemoteRef>, GitError>> + Send;
 
@@ -56,6 +60,7 @@ pub trait GitClient: Send + Sync {
         &self,
         url: &str,
         creds: &Credentials,
+        ca: &CaBundle,
         sha: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Option<String>, GitError>> + Send;
@@ -65,6 +70,8 @@ pub trait GitClient: Send + Sync {
 pub struct CloneRequest {
     pub url: String,
     pub creds: Credentials,
+    /// Trusted for an https `url` on top of the system roots.
+    pub ca: CaBundle,
     pub sha: String,
     pub dest: std::path::PathBuf,
     pub context: String,

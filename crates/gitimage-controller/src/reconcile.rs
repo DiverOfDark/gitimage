@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 
 use futures::{AsyncBufReadExt, TryStreamExt};
 use gitimage_api::gitimage::{condition_types as cond, failure_reasons as fail};
-use gitimage_api::{BuildOutcome, BuildRecord, GitImage, GitImageStatus, OnNewCommit, keys};
-use gitimage_git::{Credentials, GitClient, Resolved};
+use gitimage_api::{
+    BuildOutcome, BuildRecord, CaBundleObject, GitImage, GitImageStatus, OnNewCommit, keys,
+};
+use gitimage_git::{CaBundle, Credentials, GitClient, Resolved};
 use gitimage_oci::{Reference, Repo};
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod, Secret};
+use k8s_openapi::api::core::v1::{ConfigMap, PersistentVolumeClaim, Pod, Secret};
 use kube::api::{
     Api, DeleteParams, ListParams, LogParams, Patch, PatchParams, PostParams, PropagationPolicy,
 };
@@ -296,6 +298,66 @@ async fn load_credentials(ctx: &Ctx, gi: &GitImage) -> Result<Credentials, Strin
     }
 }
 
+/// Reads the GitImage's `caBundle`, and its key when left out (the object's only key). `None`
+/// without one.
+async fn load_ca_bundle(ctx: &Ctx, gi: &GitImage) -> Result<Option<(CaBundle, String)>, String> {
+    let Some(source) = &gi.spec.ca_bundle else {
+        return Ok(None);
+    };
+    let ns = gi.namespace().unwrap_or_default();
+    let (kind, name, key, data) = match source.object()? {
+        CaBundleObject::ConfigMap { name, key } => {
+            let api: Api<ConfigMap> = Api::namespaced(ctx.client.clone(), &ns);
+            let cm = api
+                .get_opt(name)
+                .await
+                .map_err(|e| format!("configmap {ns}/{name}: {e}"))?
+                .ok_or_else(|| format!("configmap {ns}/{name} not found"))?;
+            ("configmap", name, key, configmap_data(&cm))
+        }
+        CaBundleObject::Secret { name, key } => {
+            let api: Api<Secret> = Api::namespaced(ctx.client.clone(), &ns);
+            let s = api
+                .get_opt(name)
+                .await
+                .map_err(|e| format!("secret {ns}/{name}: {e}"))?
+                .ok_or_else(|| format!("secret {ns}/{name} not found"))?;
+            ("secret", name, key, util::secret_data(&s))
+        }
+    };
+    let key = match key {
+        Some(k) => k.to_owned(),
+        None => match data.keys().collect::<Vec<_>>().as_slice() {
+            [k] => (*k).clone(),
+            keys => {
+                return Err(format!(
+                    "{kind} {ns}/{name} has {} keys; set caBundle's key",
+                    keys.len()
+                ));
+            }
+        },
+    };
+    let pem = data
+        .get(&key)
+        .ok_or_else(|| format!("{kind} {ns}/{name} has no key {key:?}"))?;
+    let ca = CaBundle::from_pem(pem).map_err(|e| format!("{kind} {ns}/{name} key {key}: {e}"))?;
+    Ok(Some((ca, key)))
+}
+
+/// A ConfigMap's `data` and `binaryData`.
+fn configmap_data(cm: &ConfigMap) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out: std::collections::BTreeMap<String, Vec<u8>> = cm
+        .binary_data
+        .iter()
+        .flatten()
+        .map(|(k, v)| (k.clone(), v.0.clone()))
+        .collect();
+    for (k, v) in cm.data.iter().flatten() {
+        out.insert(k.clone(), v.as_bytes().to_vec());
+    }
+    out
+}
+
 /// Resolves the build secrets' and secret build args' keys (a Secret with one key may omit it).
 async fn resolve_secret_keys(
     ctx: &Ctx,
@@ -345,6 +407,7 @@ async fn resolve_ref(
     ctx: &Ctx,
     gi: &GitImage,
     creds: &Credentials,
+    ca: &CaBundle,
     force: bool,
 ) -> Result<Resolved, String> {
     let key = format!("{}/{}", gi.namespace().unwrap_or_default(), gi.name_any());
@@ -356,7 +419,7 @@ async fn resolve_ref(
     }
     let refs = ctx
         .git
-        .list_refs(&gi.spec.url, creds, &gi.spec.git_ref)
+        .list_refs(&gi.spec.url, creds, ca, &gi.spec.git_ref)
         .await
         .map_err(|e| e.to_string())?;
     let r = gitimage_git::resolve(&refs, &gi.spec.git_ref).map_err(|e| e.to_string())?;
@@ -747,6 +810,15 @@ async fn start_build(
         Ok(s) => s,
         Err(msg) => return Ok(Started::SecretMissing(msg)),
     };
+    match load_ca_bundle(ctx, gi).await {
+        Ok(Some((_, key))) => {
+            if let Some(ca) = gi_resolved.spec.ca_bundle.as_mut() {
+                ca.set_key(key);
+            }
+        }
+        Ok(None) => {}
+        Err(msg) => return Ok(Started::SecretMissing(msg)),
+    }
     if !ensure_state_claim(ctx, gi).await? {
         return Ok(Started::WaitingForStateVolume);
     }
@@ -1127,7 +1199,13 @@ async fn reconcile_inner(gi: Arc<GitImage>, ctx: Arc<Ctx>) -> Result<Action, Err
         status.handled_hook_at = hook_at;
     }
 
-    let creds = match load_credentials(&ctx, &gi).await {
+    let loaded = match load_credentials(&ctx, &gi).await {
+        Ok(creds) => load_ca_bundle(&ctx, &gi)
+            .await
+            .map(|ca| (creds, ca.map(|(ca, _)| ca).unwrap_or_default())),
+        Err(msg) => Err(msg),
+    };
+    let (creds, ca) = match loaded {
         Ok(c) => c,
         Err(msg) => {
             set_condition(
@@ -1153,6 +1231,7 @@ async fn reconcile_inner(gi: Arc<GitImage>, ctx: Arc<Ctx>) -> Result<Action, Err
         &ctx,
         &gi,
         &creds,
+        &ca,
         hook_new || generation != old.observed_generation,
     )
     .await
@@ -1457,7 +1536,13 @@ async fn reconcile_inner(gi: Arc<GitImage>, ctx: Arc<Ctx>) -> Result<Action, Err
                 let reused = match (&last_tree, status.last_good()) {
                     (Some(tree), Some(last)) => ctx
                         .git
-                        .context_tree_via_host(&gi.spec.url, &creds, &sha, &gi.spec.build.context)
+                        .context_tree_via_host(
+                            &gi.spec.url,
+                            &creds,
+                            &ca,
+                            &sha,
+                            &gi.spec.build.context,
+                        )
                         .await
                         .ok()
                         .flatten()

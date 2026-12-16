@@ -10,6 +10,8 @@ spec:
   url: git@github.com:you/myapp.git   # ssh (git@host:path, ssh://...) or https
   ref: main                           # branch | tag | full sha | refs/heads/... | refs/tags/...
   secretRef: { name: myapp-git }      # optional, same namespace
+  caBundle:                           # optional: https server signed by a private CA
+    configMapKeyRef: { name: git-ca, key: ca.crt }   # or secretKeyRef
   interval: 5m                        # poll interval; hooks trigger earlier
   build:
     context: .                        # repo-relative build directory
@@ -34,7 +36,8 @@ spec:
 | `conditions` | `Ready`, `Building` (message = current BuildKit step), `Failed` (reason) |
 
 Failure reasons: `ResolveFailed`, `SecretMissing`, `CloneFailed`, `BuildFailed`, `PushFailed`,
-`OutOfSpace`, `DeadlineExceeded`, `PodCreationFailed`, `ReconcileError`.
+`OutOfSpace`, `DeadlineExceeded`, `PodCreationFailed`, `ReconcileError`. `SecretMissing` also
+covers a `caBundle` that is missing or holds no certificate.
 
 `ReconcileError` means the controller itself failed, for example because the API server
 rejected the build Job or a quota forbids it; the message is the API server's. The controller

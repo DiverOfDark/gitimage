@@ -553,6 +553,75 @@ async fn private_repo_over_ssh() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A private repo over https whose certificate a CA of the environment signed: the controller
+/// and the clone container trust it through `caBundle`, a ConfigMap key, on top of the system
+/// roots; without it, or with a bundle that is not there, nothing is listed.
+#[tokio::test]
+#[ignore]
+async fn private_repo_over_https_with_a_private_ca() -> anyhow::Result<()> {
+    let client = client().await?;
+    let ns = TestNs::new(&client, "e2e-ca").await?;
+    let gitea = Gitea::default();
+    let repo = unique("ca");
+    gitea.create_repo(&repo, true).await?;
+    let sha = gitea
+        .commit(&repo, "main", &[("Dockerfile", &dockerfile("ca"))], "ca")
+        .await?;
+    create_secret(
+        &ns,
+        "git",
+        &[("username", GITEA_USER), ("password", GITEA_PASSWORD)],
+    )
+    .await?;
+    // The ConfigMap's only key: `key` may be left out.
+    create_configmap(&ns, "git-ca", &[("bundle.pem", &gitea_ca()?)]).await?;
+    let url = Gitea::tls_url(&repo);
+    let spec = |ca: &str| format!("url: {url}\nsecretRef: {{ name: git }}\n{ca}");
+    create_gitimage(
+        &ns,
+        "app",
+        &spec("caBundle: { configMapKeyRef: { name: git-ca } }"),
+    )
+    .await?;
+    create_gitimage(&ns, "untrusted", &spec("")).await?;
+    create_gitimage(
+        &ns,
+        "missing",
+        &spec("caBundle: { configMapKeyRef: { name: nope } }"),
+    )
+    .await?;
+    wait_built(&ns, "app", &sha, BUILD).await?;
+
+    let api = ns.api::<GitImage>();
+    let msg = failed_with(&api, "untrusted", "ResolveFailed").await?;
+    assert!(msg.to_lowercase().contains("certificate"), "{msg}");
+    let msg = failed_with(&api, "missing", "SecretMissing").await?;
+    assert!(msg.contains("configmap") && msg.contains("nope"), "{msg}");
+    Ok(())
+}
+
+/// Waits for the GitImage's `Failed` condition with `reason` and returns its message.
+async fn failed_with(
+    api: &kube::Api<GitImage>,
+    name: &str,
+    reason: &str,
+) -> anyhow::Result<String> {
+    wait_for(
+        &format!("{reason} for GitImage {name}"),
+        Duration::from_secs(60),
+        || async {
+            let gi = api.get(name).await?;
+            Ok(gi
+                .status
+                .unwrap_or_default()
+                .condition("Failed")
+                .filter(|c| c.reason == reason)
+                .map(|c| c.message.clone()))
+        },
+    )
+    .await
+}
+
 /// F6: GC keeps the 5 newest builds and deletes older manifests and tags.
 #[tokio::test]
 #[ignore]

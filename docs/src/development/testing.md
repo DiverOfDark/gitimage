@@ -12,5 +12,6 @@ E2E_PERSISTENT=1 ./hack/e2e/run.sh registry gvisor   # with build.stateVolume.pe
 The e2e environment is a kind cluster with its own kubeconfig (`hack/.kubeconfig`) plus a
 registry, SeaweedFS (S3) and Gitea as containers on the `kind` network. The suite drives Gitea
 through its API and covers: commit to running digest, rollouts, tags, monorepo reuse, hooks,
-build secrets, private repos over ssh with host-key checks, the cross-tenant guard, failed builds
+build secrets, private repos over ssh with host-key checks and over https with a private CA
+(`caBundle`, through an nginx in front of Gitea), the cross-tenant guard, failed builds
 and rebuilds (of failed and of built commits), GC, and `IsolationUnavailable`.

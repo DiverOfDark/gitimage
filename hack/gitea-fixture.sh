@@ -35,7 +35,7 @@ fi
 [[ "$cmd" == up ]] || { echo "usage: $0 up|down <workdir>" >&2; exit 2; }
 
 # TLS: gix never sends credentials over plain http. A throwaway CA + leaf for 127.0.0.1;
-# clients trust it through SSL_CERT_FILE=<workdir>/ca.pem.
+# the test trusts it through a CA bundle (`spec.caBundle`), <workdir>/ca.pem.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
   -subj /CN=gitimage-test-ca -keyout "$work/ca.key" -out "$work/ca.pem" 2>/dev/null
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \

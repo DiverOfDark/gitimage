@@ -12,7 +12,8 @@ gix = { version = "0.90.0", default-features = false, features = ["blocking-netw
 # the ssh crypto; `rsa` for RSA identities (signed with rsa-sha2-256/512).
 russh = { version = "0.65.1", default-features = false, features = ["ring", "rsa"] }
 tokio-util = { version = "0.7.20", features = ["io-util"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+# `blocking`: the client gix's https transport builds, which `CaBundle` configures.
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "blocking"] }
 hmac = "0.13"
 sha1 = "0.11"
 data-encoding = "2"
