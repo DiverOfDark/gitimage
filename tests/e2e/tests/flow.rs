@@ -313,8 +313,9 @@ async fn cross_tenant_reference_is_denied() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A failing build ends as Failed, is retried only by the rebuild annotation, and a retry that
-/// succeeds replaces the failure (the build secret flips from "no" to "ok" in between).
+/// A failing build ends as Failed with what the failing step printed, is retried only by the
+/// rebuild annotation, and a retry that succeeds replaces the failure (the build secret flips
+/// from "no" to "ok" in between).
 #[tokio::test]
 #[ignore]
 async fn failed_build_is_reported_and_rebuild_retries() -> anyhow::Result<()> {
@@ -324,7 +325,7 @@ async fn failed_build_is_reported_and_rebuild_retries() -> anyhow::Result<()> {
     let repo = unique("fail");
     gitea.create_repo(&repo, false).await?;
     create_secret(&ns, "flag", &[("token", "no")]).await?;
-    let df = "FROM docker.io/library/busybox:1.37\nRUN --mount=type=secret,id=flag test \"$(cat /run/secrets/flag)\" = ok\nCMD [\"sleep\", \"3600\"]\n";
+    let df = "FROM docker.io/library/busybox:1.37\nRUN --mount=type=secret,id=flag test \"$(cat /run/secrets/flag)\" = ok || { echo 'the flag is not ok' >&2; exit 1; }\nCMD [\"sleep\", \"3600\"]\n";
     let sha = gitea
         .commit(&repo, "main", &[("Dockerfile", df)], "flaky")
         .await?;
@@ -338,15 +339,16 @@ async fn failed_build_is_reported_and_rebuild_retries() -> anyhow::Result<()> {
     )
     .await?;
     let api = ns.api::<GitImage>();
-    wait_for("Failed=True BuildFailed", BUILD, || async {
+    let msg = wait_for("Failed=True BuildFailed", BUILD, || async {
         let gi = api.get("app").await?;
         let st = gi.status.unwrap_or_default();
         Ok(st
             .condition("Failed")
             .filter(|c| c.status == "True" && c.reason == "BuildFailed")
-            .map(|_| ()))
+            .map(|c| c.message.clone()))
     })
     .await?;
+    assert!(msg.contains("the flag is not ok (process "), "{msg}");
     assert_eq!(build_jobs(&ns, "app").await?.len(), 1);
     tokio::time::sleep(Duration::from_secs(15)).await;
     assert_eq!(

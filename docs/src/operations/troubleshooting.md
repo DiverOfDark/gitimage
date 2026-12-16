@@ -7,7 +7,7 @@
 | `Failed` / `ResolveFailed` | wrong URL, ref, credentials or host key (`host key ... not in known_hosts`) |
 | `Failed` / `PodCreationFailed` | the namespace's Pod Security level: label it `pod-security.kubernetes.io/enforce=privileged` (`baseline` with `rootfulInSandbox`) |
 | `Failed` / `ReconcileError` | the message is the API server's answer to the controller (an invalid Job, a quota, missing RBAC); the controller log has the same error |
-| `Failed` / `BuildFailed` | `kubectl logs job/<name>-<sha7> -c buildkit` |
+| `Failed` / `BuildFailed` | the message names the failed step and the last line it printed, then BuildKit's error; the whole log: `kubectl logs job/<name>-<sha7> -c buildkit` |
 | `Failed` / `PushFailed` | controller logs (storage errors), then the build log |
 | `Failed` / `OutOfSpace` | the build needs more than BuildKit's state volume: raise `build.stateVolume.persistent.size` (or `sizeLimit`/`block.size`); with `persistent` it already failed once more on an emptied volume |
 | Annotated pod is created without a gate or digest | `kubectl get mutatingwebhookconfiguration gitimage -o yaml`: `caBundle` set? webhook pods ready? |

@@ -550,14 +550,18 @@ fn follow_job(ctx: &Arc<Ctx>, gi: &GitImage, job: &Job) {
                 ..Default::default()
             };
             let Ok(stream) = api.log_stream(&pod.name_any(), &lp).await else {
+                // A finished build waits for this follower: do not wait for a log that is gone.
+                if buildkit_terminated(&pod).is_some() {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 continue;
             };
             let mut lines = stream.lines();
             let mut state = None;
             while let Ok(Some(line)) = lines.try_next().await {
-                if let Some(json) = line.trim().strip_prefix("gitimage-state ") {
-                    state = serde_json::from_str(json).ok();
+                if let Some(s) = state_report(&line) {
+                    state = Some(s);
                     let _ = ctx.trigger.send(ObjectRef::new(&name).within(&ns));
                 }
                 let changed = progress.feed(&line);
@@ -587,9 +591,57 @@ fn follow_job(ctx: &Arc<Ctx>, gi: &GitImage, job: &Job) {
             }
             break 'outer;
         }
-        let _ = ctx.trigger.send(ObjectRef::new(&name).within(&ns));
+        // Forgotten first: the reconcile this triggers must see the follower done.
         ctx.followers.lock().unwrap().remove(&uid);
+        let _ = ctx.trigger.send(ObjectRef::new(&name).within(&ns));
     });
+}
+
+/// The state volume report `state.sh` prints, if `line` is it.
+fn state_report(line: &str) -> Option<gitimage_api::StateVolumeStatus> {
+    let json = line.trim().strip_prefix("gitimage-state ")?;
+    serde_json::from_str(json).ok()
+}
+
+/// What the BuildKit log of a finished build says, kept where the follower keeps it. `None`
+/// while its follower still reads it. A build that no follower read (it ended before one
+/// started, or another replica followed it) has its log read now: the error BuildKit reports
+/// for a failed step says only how the step exited, its log says why.
+async fn finished_progress(ctx: &Ctx, ns: &str, job: &Job, pod: &Pod) -> Option<JobProgress> {
+    let Some(uid) = job.metadata.uid.clone() else {
+        return Some(JobProgress::default());
+    };
+    if ctx.followers.lock().unwrap().contains(&uid) {
+        return None;
+    }
+    if let Some(p) = ctx.progress.lock().unwrap().get(&uid) {
+        return Some(p.clone());
+    }
+    let api: Api<Pod> = Api::namespaced(ctx.client.clone(), ns);
+    let lp = LogParams {
+        container: Some("buildkit".into()),
+        ..Default::default()
+    };
+    let log = match api.logs(&pod.name_any(), &lp).await {
+        Ok(log) => log,
+        Err(e) => {
+            tracing::warn!(job = job.name_any(), error = %e, "cannot read the log of a finished build");
+            String::new()
+        }
+    };
+    let mut progress = crate::progress::Progress::default();
+    let mut state = None;
+    for line in log.lines() {
+        state = state_report(line).or(state);
+        progress.feed(line);
+    }
+    let p = JobProgress {
+        step: None,
+        error: progress.failure(),
+        state,
+    };
+    ctx.progress.lock().unwrap().insert(uid, p.clone());
+    Some(p)
 }
 
 async fn publish(ctx: &Ctx, gi: &GitImage, type_: EventType, reason: &str, note: String) {
@@ -835,6 +887,8 @@ async fn start_build(
 enum Finished {
     Record(BuildRecord),
     Retry,
+    /// Its log is still being read.
+    Wait,
     /// It ran out of space on a persistent state volume: build again on an emptied one.
     RetryFresh(String),
 }
@@ -974,15 +1028,15 @@ async fn inspect_finished(
                     ..record(sha, BuildOutcome::Failed)
                 });
             }
-            match pod.as_ref().and_then(buildkit_terminated) {
-                Some((_, msg)) => {
-                    let reported = job.metadata.uid.as_ref().and_then(|u| {
-                        ctx.progress
-                            .lock()
-                            .unwrap()
-                            .get(u)
-                            .and_then(|p| p.error.clone())
-                    });
+            match pod
+                .as_ref()
+                .and_then(|p| Some((p, buildkit_terminated(p)?)))
+            {
+                Some((pod, (_, msg))) => {
+                    let Some(progress) = finished_progress(ctx, &ns, job, pod).await else {
+                        return Finished::Wait;
+                    };
+                    let reported = progress.error;
                     let output = build_output(&msg);
                     if let Some(line) = [Some(output), reported.as_deref()]
                         .into_iter()
@@ -1448,6 +1502,18 @@ async fn reconcile_inner(gi: Arc<GitImage>, ctx: Arc<Ctx>) -> Result<Action, Err
                         &old,
                         status,
                         Action::requeue(Duration::from_secs(15)),
+                    )
+                    .await;
+                }
+                // The follower triggers a reconcile when it is done; this is a fallback.
+                Finished::Wait => {
+                    return finish(
+                        &ctx,
+                        &api,
+                        &gi,
+                        &old,
+                        status,
+                        Action::requeue(Duration::from_secs(5)),
                     )
                     .await;
                 }
