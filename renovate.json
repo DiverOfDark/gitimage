@@ -2,5 +2,19 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "github>DiverOfDark/renovate-config"
+  ],
+  "customManagers": [
+    {
+      "description": "gVisor release installed by the e2e (hack/e2e/gvisor.sh); tags are release-YYYYMMDD.N.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^hack/e2e/gvisor\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\nGVISOR_VERSION=\\$\\{GVISOR_VERSION:-(?<currentValue>[0-9.]+)\\}"
+      ],
+      "extractVersionTemplate": "^release-(?<version>\\d{8}\\.\\d+)$",
+      "versioningTemplate": "regex:^(?<minor>\\d{8})\\.(?<patch>\\d+)$"
+    }
   ]
 }
