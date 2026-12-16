@@ -52,7 +52,8 @@ pub struct Progress {
     vertices: HashMap<String, VertexState>,
     next_order: usize,
     next_start: usize,
-    error: Option<String>,
+    /// The vertex that reported an error, and the error.
+    error: Option<(String, String)>,
 }
 
 impl Progress {
@@ -66,7 +67,7 @@ impl Progress {
             let order = self.next_order;
             let entry = self
                 .vertices
-                .entry(v.digest)
+                .entry(v.digest.clone())
                 .or_insert_with(|| VertexState {
                     name: String::new(),
                     started: false,
@@ -92,7 +93,7 @@ impl Progress {
             if let Some(e) = v.error.filter(|e| !e.is_empty())
                 && !entry.name.starts_with("importing cache manifest")
             {
-                self.error = Some(format!("{}: {e}", humanize(&entry.name)));
+                self.error = Some((v.digest, e));
             }
         }
         for l in status.logs {
@@ -161,17 +162,25 @@ impl Progress {
             .map(|v| humanize(&v.name))
     }
 
-    /// Last error a vertex reported, if any.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    /// Last error a vertex reported, if any, after the vertex's name.
+    pub fn error(&self) -> Option<String> {
+        let (digest, e) = self.error.as_ref()?;
+        let name = self.vertices.get(digest).map(|v| humanize(&v.name));
+        Some(format!("{}: {e}", name.unwrap_or_default()))
     }
 
     /// Why the build failed, as far as its output says: the error a step reported, or, when
     /// BuildKit stopped without one, the last line printed by the longest-running unfinished
-    /// step.
+    /// step. A step's error says only how it exited (`process "<the whole command>" did not
+    /// complete successfully: exit code: 1`), so the last line the step printed, which says
+    /// why, goes before it: after a long command it would be cut off.
     pub fn failure(&self) -> Option<String> {
-        if let Some(e) = &self.error {
-            return Some(e.clone());
+        if let Some((digest, e)) = &self.error {
+            let step = self.vertices.get(digest);
+            return match step.and_then(|v| v.last_line.as_ref().map(|l| (v, l))) {
+                Some((v, l)) => Some(format!("{}: {l} ({e})", humanize(&v.name))),
+                None => self.error(),
+            };
         }
         self.vertices
             .values()
@@ -263,7 +272,10 @@ mod tests {
         assert!(!p.feed("not json"));
         p.feed(r#"{"vertexes":[{"digest":"b","name":"[2/3] RUN npm ci","started":"t","completed":"t","error":"exit code: 1"}]}"#);
         assert_eq!(p.current(), None);
-        assert_eq!(p.error(), Some("step 2/3 RUN npm ci: exit code: 1"));
+        assert_eq!(
+            p.error().as_deref(),
+            Some("step 2/3 RUN npm ci: exit code: 1")
+        );
     }
 
     /// BuildKit announces every vertex up front, without `started`.
@@ -371,9 +383,12 @@ mod tests {
             )
         );
         p.feed(r#"{"vertexes":[{"digest":"b","name":"[chef 2/2] RUN apt-get install -y libssl-dev","started":"t","completed":"t","error":"exit code: 100"}]}"#);
+        // The step's error says only how it exited: its last output line says why.
         assert_eq!(
             p.failure().as_deref(),
-            Some("step 2/2 RUN apt-get install -y libssl-dev: exit code: 100")
+            Some(
+                "step 2/2 RUN apt-get install -y libssl-dev: unable to make backup link: No such device (exit code: 100)"
+            )
         );
     }
 
