@@ -1246,7 +1246,7 @@ build:
 
     #[test]
     fn snapshotter_is_passed_to_buildkitd() {
-        // gVisor: rootless, and native because its overlay cannot hard-link lower files.
+        // gVisor: rootless; native for releases whose overlay cannot hard-link lower files.
         let mut cfg = config();
         cfg.build_policy.isolation.runtime_class_name = Some("gvisor".into());
         assert_eq!(

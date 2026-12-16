@@ -25,9 +25,10 @@ buildPolicy:
     # (hostUsers: false). For Sysbox (runtimeClassName: sysbox-runc), which virtualizes
     # procfs/sysfs; build pods then pass Pod Security baseline. Excludes privilegedInSandbox.
     rootfulInSandbox: false
-    # BuildKit snapshotter: auto | overlayfs | native. gVisor needs native: it cannot copy up a
-    # lower-layer file a process has mapped on a volume (ENODEV), which breaks e.g. apt
-    # upgrading a library it has loaded. native copies layers instead: slower, more disk.
+    # BuildKit snapshotter: auto | overlayfs | native. gVisor before release-20261207.0 needs
+    # native: it cannot copy up a lower-layer file a process has mapped on a volume (ENODEV),
+    # which breaks e.g. apt upgrading a library it has loaded. native copies layers instead:
+    # slower, more disk.
     snapshotter: auto
   egress:
     allowInternet: true

@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Installs gVisor (runsc + containerd shim) into every kind node and creates RuntimeClass gvisor.
+# GVISOR_VERSION=<yyyymmdd.n> installs another release (renovate.json bumps the default).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$PWD/hack/bin:$PATH"
 export KUBECONFIG="$PWD/hack/.kubeconfig"
 CLUSTER=${CLUSTER:-gitimage-e2e}
-URL=https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
+# renovate: datasource=github-tags depName=google/gvisor
+GVISOR_VERSION=${GVISOR_VERSION:-20261207.4}
+URL=https://storage.googleapis.com/gvisor/releases/release/$GVISOR_VERSION/x86_64
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 curl -fsSL "$URL/gvisor.tar.bz2" -o "$tmp/gvisor.tar.bz2"
 curl -fsSL "$URL/gvisor.tar.bz2.sha512" -o "$tmp/gvisor.tar.bz2.sha512"
@@ -39,4 +42,4 @@ metadata: { name: gvisor }
 handler: runsc
 YAML
 kubectl wait --for=condition=Ready nodes --all --timeout=120s >/dev/null
-echo "gVisor installed; RuntimeClass gvisor ready"
+echo "gVisor $GVISOR_VERSION installed; RuntimeClass gvisor ready"
