@@ -5,13 +5,6 @@ all-features = false
 version = 2
 yanked = "deny"
 ignore = [
-  # Marvin attack: RSA *decryption* timing. GitImage only signs with RSA (ssh client auth
-  # through russh; jsonwebtoken's rust_crypto backend is compiled in but only HS256 is used).
-  # No fixed rsa release exists.
-  { id = "RUSTSEC-2023-0071", reason = "RSA used only for ssh client signatures; no decryption; no fix available" },
-  # crypto-bigint 0.5 timing variability, via p256/p384 0.13 (ssh ECDSA client keys). The
-  # fixed 0.7 line needs p256 0.14, which russh's ssh-key does not use yet.
-  { id = "RUSTSEC-2026-0387", reason = "ECDSA used only for ssh client signatures in short-lived processes; awaiting ssh-key upgrade" },
   # chrono declared unmaintained (chronotope/chrono#1768), humantime with it since it wraps
   # chrono. Unmaintained, not vulnerable; no release fixes it. chrono also comes in through
   # object_store and russh-util, so dropping our own use alone would not clear it.

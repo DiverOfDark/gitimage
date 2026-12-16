@@ -686,7 +686,7 @@ mod tests {
         let hs = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claims(),
-            &jsonwebtoken::EncodingKey::from_secret(b"client-1"),
+            &jsonwebtoken::EncodingKey::from_secret(b"client-1").unwrap(),
         )
         .unwrap();
         assert!(o.verify(&hs, &jwks, "n1").is_err());
