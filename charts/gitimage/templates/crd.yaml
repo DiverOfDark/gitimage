@@ -124,6 +124,14 @@ spec:
                       - secretRef
                       type: object
                     type: array
+                  stateVolumeSize:
+                    description: |-
+                      Size of this GitImage's persistent BuildKit state volume, e.g. `40Gi`, instead of the
+                      controller's `build.stateVolume.persistent.size`: more for a big build, less for a
+                      small one. Ignored without `build.stateVolume.persistent`. Changing it replaces the
+                      volume, emptying the cache, before the next build.
+                    nullable: true
+                    type: string
                 type: object
               caBundle:
                 description: |-

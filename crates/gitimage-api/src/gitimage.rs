@@ -148,6 +148,12 @@ pub struct BuildSpec {
     /// What a new commit does while a build runs.
     #[serde(default)]
     pub on_new_commit: OnNewCommit,
+    /// Size of this GitImage's persistent BuildKit state volume, e.g. `40Gi`, instead of the
+    /// controller's `build.stateVolume.persistent.size`: more for a big build, less for a
+    /// small one. Ignored without `build.stateVolume.persistent`. Changing it replaces the
+    /// volume, emptying the cache, before the next build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_volume_size: Option<String>,
 }
 
 impl Default for BuildSpec {
@@ -159,6 +165,7 @@ impl Default for BuildSpec {
             secrets: Vec::new(),
             resources: None,
             on_new_commit: OnNewCommit::default(),
+            state_volume_size: None,
         }
     }
 }
@@ -387,6 +394,8 @@ pub mod failure_reasons {
     pub const OUT_OF_SPACE: &str = "OutOfSpace";
     pub const DEADLINE_EXCEEDED: &str = "DeadlineExceeded";
     pub const SECRET_MISSING: &str = "SecretMissing";
+    /// A spec field the API server accepted is not usable, e.g. a `stateVolumeSize` below 1Gi.
+    pub const INVALID_SPEC: &str = "InvalidSpec";
     /// The Job could not create its pod, e.g. Pod Security admission forbids it.
     pub const POD_CREATION_FAILED: &str = "PodCreationFailed";
     /// The controller itself failed, e.g. the API server rejected the build Job. Retried

@@ -20,6 +20,7 @@ spec:
     secrets: []
     resources: { requests: { cpu: "1", memory: 2Gi }, limits: { memory: 4Gi } }
     onNewCommit: wait                 # wait | cancel
+    stateVolumeSize: 40Gi             # optional: overrides build.stateVolume.persistent.size
 ```
 
 ## Status

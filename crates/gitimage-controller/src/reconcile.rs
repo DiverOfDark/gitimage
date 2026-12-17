@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::{AsyncBufReadExt, TryStreamExt};
+use gitimage_api::config::Config;
 use gitimage_api::gitimage::{condition_types as cond, failure_reasons as fail};
 use gitimage_api::{
     BuildOutcome, BuildRecord, CaBundleObject, GitImage, GitImageStatus, OnNewCommit, keys,
@@ -728,6 +729,8 @@ enum Started {
     SecretMissing(String),
     /// The persistent state volume is being replaced; try again shortly.
     WaitingForStateVolume,
+    /// A spec field the API server accepts but the controller cannot use.
+    InvalidSpec(String),
 }
 
 /// Updates `status` for a [`start_build`] result; whether a build is (about to be) running.
@@ -754,6 +757,17 @@ fn on_start(
             );
             false
         }
+        Started::InvalidSpec(msg) => {
+            set_condition(
+                &mut status.conditions,
+                cond::FAILED,
+                true,
+                fail::INVALID_SPEC,
+                &msg,
+                generation,
+            );
+            false
+        }
         Started::WaitingForStateVolume => {
             set_condition(
                 &mut status.conditions,
@@ -771,8 +785,8 @@ fn on_start(
 /// Creates the GitImage's persistent BuildKit state PVC (`build.stateVolume.persistent`).
 /// `false` while one made for other settings, or deleted by the user to reset the cache, is
 /// going away: the build waits for it rather than reuse it.
-async fn ensure_state_claim(ctx: &Ctx, gi: &GitImage) -> Result<bool, Error> {
-    let Some(want) = job::state_claim(gi, &ctx.config) else {
+async fn ensure_state_claim(ctx: &Ctx, cfg: &Config, gi: &GitImage) -> Result<bool, Error> {
+    let Some(want) = job::state_claim(gi, cfg) else {
         return Ok(true);
     };
     let ns = gi.namespace().unwrap_or_default();
@@ -871,7 +885,14 @@ async fn start_build(
         Ok(None) => {}
         Err(msg) => return Ok(Started::SecretMissing(msg)),
     }
-    if !ensure_state_claim(ctx, gi).await? {
+    let cfg = match ctx
+        .config
+        .with_state_volume_size(gi.spec.build.state_volume_size.as_deref())
+    {
+        Ok(cfg) => cfg,
+        Err(msg) => return Ok(Started::InvalidSpec(msg)),
+    };
+    if !ensure_state_claim(ctx, &cfg, gi).await? {
         return Ok(Started::WaitingForStateVolume);
     }
     let name = job::job_name(&gi.name_any(), sha, attempt.number);
@@ -889,7 +910,7 @@ async fn start_build(
             .unwrap_or_default(),
         fresh_state: attempt.fresh_state,
     };
-    let mut spec = job::build_job(&gi_resolved, &ctx.config, &params);
+    let mut spec = job::build_job(&gi_resolved, &cfg, &params);
     let annotations = spec
         .metadata
         .annotations
@@ -1006,13 +1027,14 @@ fn is_no_space(line: &str) -> bool {
 }
 
 /// `Failed`/`OutOfSpace` record for a build that ran out of space, saying what to change.
-fn out_of_space(ctx: &Ctx, sha: &str, fresh: bool, line: &str) -> BuildRecord {
+fn out_of_space(ctx: &Ctx, size: Option<&str>, sha: &str, fresh: bool, line: &str) -> BuildRecord {
     let sv = &ctx.config.build.state_volume;
     let message = match &sv.persistent {
         Some(p) if fresh => format!(
             "ran out of space on an emptied BuildKit state volume: the build needs more than \
-             {}. Raise build.stateVolume.persistent.size. {line}",
-            p.size
+             {}. Raise spec.build.stateVolumeSize (or build.stateVolume.persistent.size for \
+             every GitImage). {line}",
+            size.unwrap_or(&p.size)
         ),
         Some(_) => format!("ran out of space on the BuildKit state volume. {line}"),
         None => format!(
@@ -1121,7 +1143,13 @@ async fn inspect_finished(
                         return if ctx.config.build.state_volume.persistent.is_some() && !fresh {
                             Finished::RetryFresh(line)
                         } else {
-                            Finished::Record(out_of_space(ctx, sha, fresh, &line))
+                            Finished::Record(out_of_space(
+                                ctx,
+                                gi.spec.build.state_volume_size.as_deref(),
+                                sha,
+                                fresh,
+                                &line,
+                            ))
                         };
                     }
                     let push = msg.contains("failed to push") || msg.contains("failed to export");
