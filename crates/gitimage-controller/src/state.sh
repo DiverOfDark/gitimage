@@ -1,10 +1,13 @@
 #!/bin/sh
 # Readies BuildKit's persistent state volume (build.stateVolume.persistent) for a build, then
 # runs the build: `state.sh <state dir> <pvc> <keep|fresh> <size> <reserved> <max used>
-# <min free> -- <command...>`, sizes in bytes.
+# <min free> <buildkitd.toml> -- <command...>`, sizes in bytes.
 #
-# BuildKit's own garbage collection is not enough here: it runs a minute after buildkitd starts
-# or a build ends, but every build gets its own buildkitd, stopped right after the build. So:
+# BuildKit's own garbage collection keeps to the same limits: they are this GitImage's
+# (spec.build.stateVolumeSize), so they go into a copy of the namespace's <buildkitd.toml>,
+# which every buildkitd started below reads. That is not enough on its own: it runs a minute
+# after buildkitd starts or a build ends, but every build gets its own buildkitd, stopped right
+# after the build. So:
 #
 # 1. A short-lived buildkitd prunes the least recently used cache until at most <max used> is
 #    used and enough is free for this build: <min free>, or more if recent builds grew the state
@@ -12,17 +15,21 @@
 # 2. With under 5% of <size> free after that (buildkitd cannot start on a full volume, or files
 #    BuildKit does not track fill it), or in `fresh` mode (the controller's retry after a build
 #    ran out of space), the volume is emptied: it holds only a cache.
+# 3. `fstrim` hands the free space back to thin-provisioned storage (Ceph RBD, LVM thin): the
+#    volume is mounted without `discard`, so what pruning freed stays allocated there otherwise.
+#    Best effort: it needs root with CAP_SYS_ADMIN (not rootless BuildKit) and storage that
+#    supports discard.
 #
 # Storage that does not enforce the PVC's size (local-path) shows the node's filesystem in
 # `df`: limits use the smaller of <size> and the filesystem, and the report says it is shared.
-# 3. While the build runs, a background loop records how much it grew the state. A build that
+# 4. While the build runs, a background loop records how much it grew the state. A build that
 #    fails with the volume full ends with a "no space left on device" line for the controller.
 #
 # It prints one `gitimage-state {json}` line for the controller, which shows it in the
 # GitImage's status and the UI.
 set -u
-d=$1 claim=$2 mode=$3 capacity=$4 reserved=$5 max_used=$6 min_free=$7
-shift 7
+d=$1 claim=$2 mode=$3 capacity=$4 reserved=$5 max_used=$6 min_free=$7 toml=$8
+shift 8
 [ "${1-}" = -- ] && shift
 
 peaks=$d/.gitimage-peaks
@@ -58,6 +65,31 @@ size=$capacity
 [ "$fs" -lt "$size" ] && size=$fs
 shared=false
 [ "$fs" -gt $((capacity * 11 / 10)) ] && shared=true
+
+config=/tmp/gitimage-buildkitd.toml
+{
+	cat "$toml"
+	cat <<-EOF
+
+		# build.stateVolume.persistent (state.sh)
+		[[worker.oci.gcpolicy]]
+		  filters = ["type==source.local", "type==source.git.checkout"]
+		  keepDuration = "48h"
+		  maxUsedSpace = "512MB"
+		[[worker.oci.gcpolicy]]
+		  keepDuration = "1440h"
+		  reservedSpace = "$reserved"
+		  maxUsedSpace = "$max_used"
+		  minFreeSpace = "$min_free"
+		[[worker.oci.gcpolicy]]
+		  all = true
+		  reservedSpace = "$reserved"
+		  maxUsedSpace = "$max_used"
+		  minFreeSpace = "$min_free"
+	EOF
+} >"$config"
+BUILDKITD_FLAGS="${BUILDKITD_FLAGS:+$BUILDKITD_FLAGS }--config=$config"
+export BUILDKITD_FLAGS
 
 [ "$mode" = fresh ] && empty "the last build ran out of space"
 want=$min_free
@@ -101,6 +133,14 @@ if low; then
 		log "could not free the BuildKit state volume; reset it: kubectl delete pvc $claim"
 	fi
 	exit 1
+fi
+# Not on a shared filesystem: that would trim the node's.
+if [ "$shared" = false ] && command -v fstrim >/dev/null; then
+	if out=$(fstrim -v "$d" 2>&1); then
+		log "returned free space to the storage: ${out##*: }"
+	else
+		log "could not return free space to the storage (fstrim): ${out##*: }"
+	fi
 fi
 
 used=$(df_bytes 3)

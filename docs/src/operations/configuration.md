@@ -60,7 +60,14 @@ build:
   builds grew the state by, if that is more. The build log says what was pruned, by kind
   (cache mounts, layers, base images, build contexts). A volume with under 5% free after the
   prune (BuildKit could not start on it, or files it does not track fill it) is emptied: it
-  holds only a cache.
+  holds only a cache. Then `fstrim` hands the free space back to thin-provisioned storage
+  (Ceph RBD, LVM thin), which otherwise keeps what pruning freed allocated; it needs rootful
+  BuildKit, and the build log says when it could not. BuildKit's own garbage collection keeps
+  to the same limits.
+- **Size per GitImage.** `spec.build.stateVolumeSize` (e.g. `40Gi`) replaces `size` for one
+  GitImage: a smaller default for most apps, more for the one big build. A percentage
+  `minFreeSpace` follows it; a fixed one must stay below 90% of it, or the GitImage is
+  `Failed` with reason `InvalidSpec`. Changing it recreates the PVC, emptying the cache.
 - **Out of space.** A build that fills the volume anyway is retried once on an emptied volume
   (Event `OutOfSpace`); if that fails too, the build needs more than `size`, and the GitImage
   is `Failed` with reason `OutOfSpace` saying so. The status UI shows the volume's use, what

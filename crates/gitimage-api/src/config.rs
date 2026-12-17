@@ -206,21 +206,8 @@ impl Config {
                     "build.stateVolume.persistent excludes medium and sizeLimit".into(),
                 ));
             }
-            let Some(size) = p.size_bytes().filter(|b| *b >= 1 << 30) else {
-                return Err(ConfigError::Invalid(
-                    "build.stateVolume.persistent.size must be a quantity of at least 1Gi, e.g. 20Gi"
-                        .into(),
-                ));
-            };
-            // BuildKit never prunes below 10% of `size`: more free space than the rest is unreachable.
-            if p.min_free_bytes()
-                .is_none_or(|b| b == 0 || b >= size / 10 * 9)
-            {
-                return Err(ConfigError::Invalid(
-                    "build.stateVolume.persistent.minFreeSpace must be a quantity (8Gi) or a percentage of size (30%), above 0 and below 90% of size"
-                        .into(),
-                ));
-            }
+            p.check("build.stateVolume.persistent.size")
+                .map_err(ConfigError::Invalid)?;
             if let Some(b) = &sv.block
                 && (!b.size.is_empty() || b.storage_class_name.is_some())
             {
@@ -279,6 +266,26 @@ impl Config {
     }
 
     /// Host every image ref written into a pod starts with.
+    /// This config with a GitImage's `spec.build.stateVolumeSize` as the size of its persistent
+    /// BuildKit state volume. Unchanged without `build.stateVolume.persistent` or `size`; an
+    /// error if `size` is not a valid size for it.
+    pub fn with_state_volume_size(
+        &self,
+        size: Option<&str>,
+    ) -> Result<std::borrow::Cow<'_, Config>, String> {
+        let (Some(size), Some(p)) = (size, &self.build.state_volume.persistent) else {
+            return Ok(std::borrow::Cow::Borrowed(self));
+        };
+        let p = PersistentStateVolume {
+            size: size.trim().to_string(),
+            ..p.clone()
+        };
+        p.check("spec.build.stateVolumeSize")?;
+        let mut cfg = self.clone();
+        cfg.build.state_volume.persistent = Some(p);
+        Ok(std::borrow::Cow::Owned(cfg))
+    }
+
     pub fn pull_host(&self) -> String {
         match self.storage.kind {
             StorageType::S3 => format!("localhost:{}", self.node.port),
@@ -558,6 +565,26 @@ pub struct PersistentStateVolume {
 impl PersistentStateVolume {
     /// Default [`Self::min_free_space`], in percent of `size`.
     pub const DEFAULT_MIN_FREE_PERCENT: u64 = 25;
+
+    /// Checks `size` and [`Self::min_free_space`] against it; `size_field` names where `size`
+    /// came from in the error.
+    fn check(&self, size_field: &str) -> Result<(), String> {
+        let Some(size) = self.size_bytes().filter(|b| *b >= 1 << 30) else {
+            return Err(format!(
+                "{size_field} must be a quantity of at least 1Gi, e.g. 20Gi"
+            ));
+        };
+        // BuildKit never prunes below 10% of `size`: more free space than the rest is unreachable.
+        if self
+            .min_free_bytes()
+            .is_none_or(|b| b == 0 || b >= size / 10 * 9)
+        {
+            return Err(format!(
+                "build.stateVolume.persistent.minFreeSpace must be a quantity (8Gi) or a percentage of size (30%), above 0 and below 90% of {size_field}"
+            ));
+        }
+        Ok(())
+    }
 
     /// `size` in bytes, if it parses.
     pub fn size_bytes(&self) -> Option<u64> {
@@ -935,6 +962,39 @@ network: { clusterCIDRs: [10.244.0.0/16, 10.96.0.0/12] }
         let sized_twice = block.replace("fsType: ext4", "size: 10Gi");
         let err = Config::from_yaml(&sized_twice).unwrap_err().to_string();
         assert!(err.contains("not in block"), "{err}");
+    }
+
+    #[test]
+    fn per_gitimage_state_volume_size() {
+        let ok = format!(
+            "{HOMELAB}build: {{ stateVolume: {{ persistent: {{ size: 20Gi, minFreeSpace: \"30%\" }} }} }}\n"
+        );
+        let cfg = Config::from_yaml(&ok).unwrap();
+        assert!(matches!(
+            cfg.with_state_volume_size(None).unwrap(),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let big = cfg.with_state_volume_size(Some("40Gi")).unwrap();
+        let p = big.build.state_volume.persistent.as_ref().unwrap();
+        assert_eq!(p.size, "40Gi");
+        // A percentage minFreeSpace follows the GitImage's size.
+        assert_eq!(p.min_free_bytes(), Some(12_884_901_888));
+        assert_eq!(
+            cfg.build.state_volume.persistent.as_ref().unwrap().size,
+            "20Gi"
+        );
+        for bad in ["512Mi", "lots", ""] {
+            let err = cfg.with_state_volume_size(Some(bad)).unwrap_err();
+            assert!(err.contains("spec.build.stateVolumeSize"), "{bad}: {err}");
+        }
+        // A fixed minFreeSpace can be too much for a smaller GitImage.
+        let fixed = Config::from_yaml(&ok.replace("\"30%\"", "8Gi")).unwrap();
+        let err = fixed.with_state_volume_size(Some("8Gi")).unwrap_err();
+        assert!(err.contains("minFreeSpace"), "{err}");
+
+        // Without a persistent volume there is nothing to size.
+        let plain = Config::from_yaml(HOMELAB).unwrap();
+        assert_eq!(*plain.with_state_volume_size(Some("lots")).unwrap(), plain);
     }
 
     #[test]

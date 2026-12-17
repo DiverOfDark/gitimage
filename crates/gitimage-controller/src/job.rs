@@ -408,39 +408,11 @@ fn state_limits(cfg: &Config) -> Option<StateLimits> {
     })
 }
 
-/// `buildkitd.toml` garbage collection for a persistent state volume, to the same
-/// [`StateLimits`] as the prune before each build (`state.sh`). Unlike BuildKit's default
-/// rules, cache mounts are not capped at 512MB: keeping them is the point of a persistent volume.
-fn gc_policy(cfg: &Config) -> Option<String> {
-    let StateLimits {
-        reserved,
-        max_used,
-        min_free,
-        ..
-    } = state_limits(cfg)?;
-    Some(format!(
-        r#"
-# build.stateVolume.persistent
-[[worker.oci.gcpolicy]]
-  filters = ["type==source.local", "type==source.git.checkout"]
-  keepDuration = "48h"
-  maxUsedSpace = "512MB"
-[[worker.oci.gcpolicy]]
-  keepDuration = "1440h"
-  reservedSpace = "{reserved}"
-  maxUsedSpace = "{max_used}"
-  minFreeSpace = "{min_free}"
-[[worker.oci.gcpolicy]]
-  all = true
-  reservedSpace = "{reserved}"
-  maxUsedSpace = "{max_used}"
-  minFreeSpace = "{min_free}"
-"#
-    ))
-}
-
 /// Prepares a persistent state volume before each build and records how much the build grows
-/// it: see `state.sh`, shipped in the build ConfigMap.
+/// it: see `state.sh`, shipped in the build ConfigMap. It also gives BuildKit's garbage
+/// collection the same [`StateLimits`] (unlike BuildKit's default rules, cache mounts are not
+/// capped at 512MB: keeping them is the point of a persistent volume). They are the GitImage's
+/// (`spec.build.stateVolumeSize`), so they cannot go into the namespace's `buildkitd.toml`.
 pub const STATE_SCRIPT: &str = include_str!("state.sh");
 const STATE_SCRIPT_PATH: &str = "/etc/gitimage/state.sh";
 
@@ -472,6 +444,7 @@ fn with_state_script(
         reserved.to_string(),
         max_used.to_string(),
         min_free.to_string(),
+        BuildkitLayout::for_config(cfg).buildkitd_toml.into(),
         "--".into(),
     ];
     wrapped.extend(command);
@@ -997,10 +970,6 @@ pub fn build_configmap(ns: &str, cfg: &Config, ca_pem: &str) -> ConfigMap {
         "[registry.\"{}\"]\n  ca = [\"/etc/gitimage/ca.crt\"]\n",
         cfg.push_endpoint.authority()
     );
-    let gc = gc_policy(cfg);
-    if let Some(gc) = &gc {
-        toml.push_str(gc);
-    }
     if !cfg.build.buildkitd_config.trim().is_empty() {
         toml.push_str("\n# build.buildkitdConfig\n");
         toml.push_str(cfg.build.buildkitd_config.trim_end());
@@ -1021,7 +990,7 @@ pub fn build_configmap(ns: &str, cfg: &Config, ca_pem: &str) -> ConfigMap {
                 ("ca.crt".to_string(), ca_pem.to_string()),
                 ("buildkitd.toml".to_string(), toml),
             ]);
-            if gc.is_some() {
+            if cfg.build.state_volume.persistent.is_some() {
                 data.insert("state.sh".into(), STATE_SCRIPT.into());
             }
             data
@@ -1588,19 +1557,36 @@ build:
     }
 
     #[test]
+    fn gitimage_sizes_its_own_state_volume() {
+        let mut cfg = config();
+        persistent(&mut cfg, false);
+        let cfg = cfg.with_state_volume_size(Some("40Gi")).unwrap();
+        let pvc = state_claim(&gitimage(), &cfg).unwrap();
+        assert_eq!(
+            pvc.metadata.annotations.unwrap()[STATE_KEY_ANNOTATION],
+            "rootless,Filesystem,40Gi,local-path"
+        );
+        assert_eq!(
+            pvc.spec.unwrap().resources.unwrap().requests.unwrap()["storage"],
+            Quantity("40Gi".into())
+        );
+        let job = build_job(&gitimage(), &cfg, &params());
+        let pod = job.spec.unwrap().template.spec.unwrap();
+        let cmd = pod.containers[0].command.clone().unwrap();
+        assert_eq!(
+            &cmd[5..9],
+            &["42949672960", "4294967296", "34359738368", "10737418225"]
+        );
+    }
+
+    #[test]
     fn persistent_state_volume_is_the_gitimages_pvc() {
         let mut cfg = config();
         persistent(&mut cfg, false);
         let job = build_job(&gitimage(), &cfg, &params());
-        // 20Gi: keep 10% at least, 80% at most, and 25% free.
+        // The GC limits are each GitImage's: state.sh adds them to a copy of this.
         let toml = build_configmap("team", &cfg, "PEM").data.unwrap()["buildkitd.toml"].clone();
-        assert!(toml.contains("reservedSpace = \"2147483648\""), "{toml}");
-        assert!(toml.contains("maxUsedSpace = \"17179869184\""), "{toml}");
-        assert!(toml.contains("minFreeSpace = \"5368709100\""), "{toml}");
-        assert!(!toml.contains("exec.cachemount"), "{toml}");
-        let plain =
-            build_configmap("team", &config(), "PEM").data.unwrap()["buildkitd.toml"].clone();
-        assert!(!plain.contains("gcpolicy"), "{plain}");
+        assert!(!toml.contains("gcpolicy"), "{toml}");
         let pod = job.spec.unwrap().template.spec.unwrap();
         let claim = state_volume(&pod).persistent_volume_claim.clone().unwrap();
         assert_eq!(claim.claim_name, "myapp-buildkit");
@@ -1620,11 +1606,12 @@ build:
                 .any(|m| m.name == "buildkit-state"
                     && m.mount_path == "/home/user/.local/share/buildkit")
         );
-        // state.sh runs first, to the same limits as the GC, then the commit-time wrapper.
+        // state.sh runs first, then the commit-time wrapper. 20Gi: keep 10% at least, 80% at
+        // most, and 25% free.
         let bk = &pod.containers[0];
         let cmd = bk.command.as_ref().unwrap();
         assert_eq!(
-            &cmd[..10],
+            &cmd[..11],
             &[
                 "sh",
                 "/etc/gitimage/state.sh",
@@ -1635,11 +1622,12 @@ build:
                 "2147483648",
                 "17179869184",
                 "5368709100",
+                "/home/user/.config/buildkit/buildkitd.toml",
                 "--"
             ]
         );
-        assert!(cmd[12].contains("GITIMAGE_COMMIT_TIME"));
-        assert_eq!(cmd[13], "buildctl-daemonless.sh");
+        assert!(cmd[13].contains("GITIMAGE_COMMIT_TIME"));
+        assert_eq!(cmd[14], "buildctl-daemonless.sh");
         assert!(
             bk.volume_mounts
                 .as_ref()
@@ -1727,8 +1715,8 @@ build:
             &cmd[3..6],
             &["sh", "/etc/gitimage/state.sh", "/var/lib/buildkit"]
         );
-        assert!(cmd[15].contains("GITIMAGE_COMMIT_TIME"));
-        assert_eq!(cmd[16], "buildctl-daemonless.sh");
+        assert!(cmd[16].contains("GITIMAGE_COMMIT_TIME"));
+        assert_eq!(cmd[17], "buildctl-daemonless.sh");
 
         let pvc = state_claim(&gitimage(), &cfg).unwrap();
         assert_eq!(pvc.spec.unwrap().volume_mode.as_deref(), Some("Block"));
