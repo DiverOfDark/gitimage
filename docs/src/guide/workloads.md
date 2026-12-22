@@ -24,6 +24,10 @@ Init containers can be bound the same way. The GitImage must be in the pod's nam
 | Jobs and CronJobs | supported; each new pod gets the current revision at creation |
 | A specific commit | set `ref` to the sha (or a tag) |
 
+The GitImage's status names the new revision and image before any workload rolls onto them, so
+a controller that renders a workload's template from that status (`status.revision`,
+`status.image`) writes the same values the roller pins, and the two never undo each other.
+
 A pod whose template pins a digest (`gitimage.dev/digest.<container>`) that the GitImage's
 status does not show yet, because a rebuild just finished, waits gated for a moment rather than
 start on the commit's previous image. A pin that never matches (you changed

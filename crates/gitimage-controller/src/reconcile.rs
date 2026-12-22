@@ -1761,17 +1761,23 @@ async fn reconcile_inner(gi: Arc<GitImage>, ctx: Arc<Ctx>) -> Result<Action, Err
     // it also pins workloads created since the last build, and re-pins templates an apply
     // reset to the placeholder. Workloads already pinned are not patched. A rebuild changes
     // only the digest; pinning it too rolls the workloads onto it.
+    //
+    // The status is written first: whatever reads it to render a workload, such as the
+    // controller that applies the workload's template, sees the image before the workload
+    // rolls, and does not apply the previous one when it notices the roll. A status that
+    // cannot be written rolls nothing; the next reconcile retries both.
     let pin_image = ctx.config.controller.pin_template_image;
     let digest = status.last_good().and_then(|b| b.digest.clone());
     let changed =
         status.revision != old.revision || digest != old.last_good().and_then(|b| b.digest.clone());
-    if let Some(revision) = status.revision.as_deref()
-        && (pin_image || changed)
-    {
-        let image = status.image.as_deref().filter(|_| pin_image);
-        let digest = digest.as_deref().filter(|_| changed);
-        roller::roll(&ctx, &gi, revision, image, digest).await;
-    }
+    let roll = status
+        .revision
+        .clone()
+        .filter(|_| pin_image || changed)
+        .map(|revision| {
+            let image = status.image.clone().filter(|_| pin_image);
+            (revision, image, digest.filter(|_| changed))
+        });
     let requeue = if building {
         // A Job without a pod produces no events we watch; look again soon.
         Duration::from_secs(15)
@@ -1780,7 +1786,11 @@ async fn reconcile_inner(gi: Arc<GitImage>, ctx: Arc<Ctx>) -> Result<Action, Err
     } else {
         interval.max(Duration::from_secs(600))
     };
-    finish(&ctx, &api, &gi, &old, status, Action::requeue(requeue)).await
+    let action = finish(&ctx, &api, &gi, &old, status, Action::requeue(requeue)).await?;
+    if let Some((revision, image, digest)) = roll {
+        roller::roll(&ctx, &gi, &revision, image.as_deref(), digest.as_deref()).await;
+    }
+    Ok(action)
 }
 
 fn set_building(
