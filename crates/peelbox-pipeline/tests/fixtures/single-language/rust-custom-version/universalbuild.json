@@ -1,0 +1,49 @@
+[
+  {
+    "version": "1.0",
+    "metadata": {
+      "project_name": "rust-msrv-demo",
+      "language": "Rust",
+      "build_system": "Cargo",
+      "reasoning": "Detected from Cargo.toml"
+    },
+    "build": {
+      "packages": [
+        "rust-1.72",
+        "build-base",
+        "openssl-dev",
+        "pkgconf",
+        "ca-certificates"
+      ],
+      "env": {
+        "CARGO_HOME": ".cargo"
+      },
+      "commands": [
+        "cargo build --release"
+      ],
+      "cache": [
+        ".cargo",
+        "target"
+      ]
+    },
+    "runtime": {
+      "packages": [
+        "glibc",
+        "libssl3",
+        "ca-certificates"
+      ],
+      "env": {},
+      "copy": [
+        {
+          "from": "target/release/rust-msrv-demo",
+          "to": "/app/rust-msrv-demo"
+        }
+      ],
+      "command": [
+        "/app/rust-msrv-demo"
+      ],
+      "workdir": "/app",
+      "ports": []
+    }
+  }
+]

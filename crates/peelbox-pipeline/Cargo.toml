@@ -1,0 +1,29 @@
+[package]
+name = "peelbox-pipeline"
+description = "DetectionService: detection plus validation of its result against the Wolfi index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+peelbox-core = { workspace = true }
+peelbox-wolfi = { workspace = true }
+peelbox-detect = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+strsim = "0.11.1"
+
+[dev-dependencies]
+peelbox-wolfi = { workspace = true, features = ["test-index"] }
+serde_json = { workspace = true }
+tempfile = "3"
+libtest-mimic = "0.8.2"
+pretty_assertions = "1.4.1"
+
+[[test]]
+name = "static_e2e"
+harness = false
+
+[lints]
+workspace = true

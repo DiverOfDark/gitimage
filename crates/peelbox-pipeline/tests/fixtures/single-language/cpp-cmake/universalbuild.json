@@ -1,0 +1,52 @@
+[
+  {
+    "version": "1.0",
+    "metadata": {
+      "project_name": "app",
+      "language": "C++",
+      "build_system": "CMake",
+      "reasoning": "Detected from CMakeLists.txt"
+    },
+    "build": {
+      "packages": [
+        "build-base",
+        "cmake",
+        "gcc",
+        "ca-certificates"
+      ],
+      "env": {},
+      "commands": [
+        "cmake -B build -DCMAKE_BUILD_TYPE=Release",
+        "cmake --build build --config Release"
+      ],
+      "cache": [
+        "CMakeCache.txt",
+        "build"
+      ]
+    },
+    "runtime": {
+      "packages": [
+        "glibc",
+        "ca-certificates",
+        "libstdc++"
+      ],
+      "env": {},
+      "copy": [
+        {
+          "from": "build/app",
+          "to": "/app/app"
+        }
+      ],
+      "command": [
+        "/app/app"
+      ],
+      "workdir": "/app",
+      "ports": [
+        8080
+      ],
+      "health": {
+        "endpoint": "/health"
+      }
+    }
+  }
+]

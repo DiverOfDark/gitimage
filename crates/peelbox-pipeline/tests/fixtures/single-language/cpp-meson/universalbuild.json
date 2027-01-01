@@ -1,0 +1,47 @@
+[
+  {
+    "version": "1.0",
+    "metadata": {
+      "project_name": "myapp",
+      "language": "C++",
+      "build_system": "Meson",
+      "reasoning": "Detected from meson.build"
+    },
+    "build": {
+      "packages": [
+        "meson",
+        "build-base",
+        "ca-certificates"
+      ],
+      "env": {},
+      "commands": [
+        "(meson setup build --buildtype=release --wipe 2>/dev/null || meson setup build --buildtype=release) && meson compile -C build"
+      ],
+      "cache": [
+        "build/"
+      ]
+    },
+    "runtime": {
+      "packages": [
+        "ca-certificates"
+      ],
+      "env": {},
+      "copy": [
+        {
+          "from": "build/myapp",
+          "to": "/app/myapp"
+        }
+      ],
+      "command": [
+        "/app/myapp"
+      ],
+      "workdir": "/app",
+      "ports": [
+        8080
+      ],
+      "health": {
+        "endpoint": "/health"
+      }
+    }
+  }
+]

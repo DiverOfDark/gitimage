@@ -1,0 +1,48 @@
+[
+  {
+    "version": "1.0",
+    "metadata": {
+      "project_name": "app",
+      "language": "C++",
+      "build_system": "Make",
+      "reasoning": "Detected from Makefile"
+    },
+    "build": {
+      "packages": [
+        "make",
+        "build-base",
+        "gcc",
+        "ca-certificates"
+      ],
+      "env": {},
+      "commands": [
+        "make"
+      ],
+      "cache": []
+    },
+    "runtime": {
+      "packages": [
+        "glibc",
+        "ca-certificates",
+        "libstdc++"
+      ],
+      "env": {},
+      "copy": [
+        {
+          "from": "app",
+          "to": "/app/app"
+        }
+      ],
+      "command": [
+        "/app/app"
+      ],
+      "workdir": "/app",
+      "ports": [
+        8080
+      ],
+      "health": {
+        "endpoint": "/health"
+      }
+    }
+  }
+]

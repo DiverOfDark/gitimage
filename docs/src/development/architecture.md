@@ -14,4 +14,18 @@ OpenSSL.
 | `gitimage-node` | localhost-only read-only OCI server |
 | `gitimage-tls` | CA and certificates, hot-reloading TLS listeners |
 
+Builds without a Dockerfile come from peelbox, which keeps its own crate names:
+
+| Crate | Role |
+| --- | --- |
+| `peelbox-core` | `UniversalBuild`: what detection decides about one service (packages, commands, caches, artifacts, entry point, ports) |
+| `peelbox-wolfi` | the Wolfi package index: which packages and versions exist |
+| `peelbox-detect` | static detection: manifest parsers and framework detectors, a repository to one `UniversalBuild` per service |
+| `peelbox-pipeline` | `DetectionService`: detection, then validation of its result against the index |
+| `peelbox-llb` | the BuildKit LLB graph of a distroless Wolfi image for a `UniversalBuild` |
+
+No gitimage crate uses them yet; [the plan](https://github.com/DiverOfDark/gitimage/blob/main/docs/plans/peelbox-integration.md)
+describes the wiring. `peelbox-llb/src/pb.rs` is BuildKit's `ops.proto` compiled to Rust and
+checked in: `hack/gen-llb-proto.sh <buildkit tag>` regenerates it, with no `protoc`.
+
 The design documents (PRD and implementation design) record the decisions and trade-offs.
