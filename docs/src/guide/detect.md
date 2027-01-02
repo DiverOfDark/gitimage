@@ -39,13 +39,14 @@ checkout, holds no git credentials, and writes the build graph for BuildKit. The
 
 1. installs the build packages on `cgr.dev/chainguard/wolfi-base` and runs the build commands,
    with the repository at `/app` and cache mounts for the package manager's caches;
-2. installs the runtime packages into an empty directory, which becomes one layer on top of
-   `cgr.dev/chainguard/glibc-dynamic`;
-3. copies the build's artifacts into that image.
+2. installs the runtime packages into an empty directory, with the few packages every image
+   needs (a minimal Wolfi system, CA certificates, and the C and C++ runtimes);
+3. copies the build's artifacts into that directory, which is the image.
 
-The image has no package manager, and no shell unless the runtime needs one. Its timestamps
-are the commit's, not the build's. It is pushed, cached, gated and rolled out exactly like an
-image built from a Dockerfile.
+The image starts from nothing, not from a base image: every file in it comes from a Wolfi
+package or from the build. It has no package manager, and no shell unless the runtime needs
+one. Its timestamps are the commit's, not the build's. It is pushed, cached, gated and rolled
+out exactly like an image built from a Dockerfile.
 
 The image runs as root for now; set `securityContext.runAsUser` on the workload if it must not.
 
@@ -105,8 +106,12 @@ that version, the build uses another and says so in `detected`:
 ## What it needs from the network
 
 Build pods must reach `packages.wolfi.dev` (the package index and the packages) and `cgr.dev`
-(the two base images), on top of what the repository's own build downloads. That is the
-default (`buildPolicy.egress.allowInternet: true`).
+(the image the build steps run in), on top of what the repository's own build downloads. That
+is the default (`buildPolicy.egress.allowInternet: true`).
+
+It works in every isolation mode with the default BuildKit state volume, including Kata nodes
+whose virtiofs shares have no xattr support: the build graph neither merges layers nor asks
+BuildKit to hash file contents, the two operations that need xattrs there.
 
 ## What detection knows
 
