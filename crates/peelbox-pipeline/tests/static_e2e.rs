@@ -12,6 +12,10 @@
 //! ```
 //!
 //! The last form rewrites the snapshots that no longer match: review the diff.
+//!
+//! With the example repositories of railpack and nixpacks fetched
+//! (`hack/fetch-compat-fixtures.sh`), there is also one test per snapshot in
+//! `tests/compat-snapshots/`, named `compat-<source>::<example>`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,24 +30,35 @@ const CATEGORIES: [&str; 3] = ["single-language", "monorepo", "edge-cases"];
 const SKIPPED: [&str; 3] = ["multiple-manifests", "nested-projects", "vendor-heavy"];
 const SNAPSHOT: &str = "universalbuild.json";
 
+const COMPAT_SOURCES: [&str; 2] = ["railpack", "nixpacks"];
+
 #[derive(Clone)]
 struct Fixture {
-    category: &'static str,
+    category: String,
     name: String,
+    /// The repository detection runs on.
     path: PathBuf,
+    /// What detection must produce. No such file: detection must find nothing.
+    snapshot: PathBuf,
+    /// Not run unless asked for: a compat example detection finds nothing in.
+    ignored: bool,
 }
 
 fn main() {
     let args = Arguments::from_args();
     let index = Arc::new(WolfiPackageIndex::for_tests());
-    let trials = fixtures()
+    let mut all = fixtures();
+    all.extend(compat_fixtures());
+    let trials = all
         .into_iter()
         .map(|fixture| {
             let index = index.clone();
+            let ignored = fixture.ignored;
             Trial::test(
                 format!("{}::{}", fixture.category, fixture.name),
                 move || run(&fixture, index),
             )
+            .with_ignored_flag(ignored)
         })
         .collect();
     libtest_mimic::run(&args, trials).exit();
@@ -64,14 +79,55 @@ fn fixtures() -> Vec<Fixture> {
                 .into_owned();
             if path.is_dir() && !name.starts_with('.') && !SKIPPED.contains(&name.as_str()) {
                 found.push(Fixture {
-                    category,
+                    category: category.into(),
                     name,
+                    snapshot: path.join(SNAPSHOT),
                     path,
+                    ignored: false,
                 });
             }
         }
     }
-    found.sort_by(|a, b| (a.category, &a.name).cmp(&(b.category, &b.name)));
+    found.sort_by(|a, b| (&a.category, &a.name).cmp(&(&b.category, &b.name)));
+    found
+}
+
+/// One fixture per snapshot in `tests/compat-snapshots/<source>/<example>/` whose example
+/// repository has been fetched into `target/external/<source>/examples/<example>/`. None
+/// when nothing was fetched: the examples are other projects' and are not kept here.
+fn compat_fixtures() -> Vec<Fixture> {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let external = manifest_dir.join("../../target/external");
+    let mut found = Vec::new();
+    for source in COMPAT_SOURCES {
+        let examples = external.join(source).join("examples");
+        let snapshots = manifest_dir.join("tests/compat-snapshots").join(source);
+        let (true, Ok(entries)) = (examples.is_dir(), std::fs::read_dir(&snapshots)) else {
+            continue;
+        };
+        for entry in entries {
+            let dir = entry.expect("read a snapshot directory entry").path();
+            let name = dir
+                .file_name()
+                .expect("a directory entry has a name")
+                .to_string_lossy()
+                .into_owned();
+            let snapshot = dir.join(SNAPSHOT);
+            let path = examples.join(&name);
+            if !snapshot.is_file() || !path.is_dir() {
+                continue;
+            }
+            let ignored = std::fs::read_to_string(&snapshot).is_ok_and(|s| s.trim() == "[]");
+            found.push(Fixture {
+                category: format!("compat-{source}"),
+                name,
+                path,
+                snapshot,
+                ignored,
+            });
+        }
+    }
+    found.sort_by(|a, b| (&a.category, &a.name).cmp(&(&b.category, &b.name)));
     found
 }
 
@@ -85,7 +141,7 @@ fn run(fixture: &Fixture, index: Arc<WolfiPackageIndex>) -> Result<(), Failed> {
     std::fs::create_dir_all(repo.join(".git"))?;
     let detected = DetectionService::new().detect(&repo.canonicalize()?, index);
 
-    let snapshot = fixture.path.join(SNAPSHOT);
+    let snapshot = &fixture.snapshot;
     if !snapshot.exists() {
         return match detected {
             Ok(builds) if !builds.is_empty() => Err(format!(
@@ -97,7 +153,7 @@ fn run(fixture: &Fixture, index: Arc<WolfiPackageIndex>) -> Result<(), Failed> {
         };
     }
     let mut detected = detected.map_err(|e| e.to_string())?;
-    let mut expected = read_snapshot(&snapshot)?;
+    let mut expected = read_snapshot(snapshot)?;
     detected.sort_by(|a, b| a.metadata.project_name.cmp(&b.metadata.project_name));
     expected.sort_by(|a, b| a.metadata.project_name.cmp(&b.metadata.project_name));
     if detected == expected {
@@ -105,7 +161,7 @@ fn run(fixture: &Fixture, index: Arc<WolfiPackageIndex>) -> Result<(), Failed> {
     }
     if std::env::var_os("PEELBOX_UPDATE_SNAPSHOTS").is_some() {
         let json = serde_json::to_string_pretty(&detected)?;
-        std::fs::write(&snapshot, format!("{json}\n"))?;
+        std::fs::write(snapshot, format!("{json}\n"))?;
         return Ok(());
     }
     Err(format!(
