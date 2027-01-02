@@ -28,14 +28,41 @@ PEELBOX_UPDATE_SNAPSHOTS=1 cargo test -p peelbox-pipeline --test static_e2e   # 
 ./hack/update-wolfi-test-index.sh      # refresh the frozen index, then rewrite the snapshots
 ```
 
+A second, larger set is the example repositories of railpack and nixpacks: 254 snapshots in
+`crates/peelbox-pipeline/tests/compat-snapshots/`. The examples are not in this repository, so
+those tests exist only after fetching them:
+
+```sh
+./hack/fetch-compat-fixtures.sh        # into target/external/, at the pinned commits
+cargo test -p peelbox-pipeline --test static_e2e -- compat
+```
+
 ## Building fixtures for real
 
-`hack/plan-smoke.sh` builds fixtures the way a build Job does without a Dockerfile:
+`hack/plan-smoke.sh` builds fixtures the way a build Job does with `builder: detect`:
 `gitimage plan`, then the chart's BuildKit image with stock `buildctl` through the Job's shell
-wrapper, pushing to a throwaway registry. Each image must start and answer on the port
-detection found. It needs docker, jq, curl and the internet, so `cargo test` does not run it.
+wrapper, pushing to a throwaway registry. It then runs each image and checks it: the text in
+the fixture's `expected_output.txt` (the image runs to completion) or `expected_log.txt` (it
+keeps running), otherwise an HTTP answer on the port detection found. It needs docker, jq,
+curl and the internet, so `cargo test` does not run it.
 
 ```sh
 ./hack/plan-smoke.sh                     # rust-cargo node-npm python-pip, about 3 minutes
 ./hack/plan-smoke.sh go-mod java-maven   # any fixture directory name
+./hack/plan-smoke.sh ~/src/my-app        # or any directory
+./hack/plan-smoke.sh railpack/go-mod     # a fetched railpack or nixpacks example
+./hack/plan-smoke.sh --known-good        # the list in hack/plan-smoke.known-good
+./hack/plan-smoke.sh --all               # every fixture; hours
 ```
+
+Results are in `target/plan-smoke/results.tsv`, with each build's and run's log next to it.
+
+## The weekly fixtures workflow
+
+`.github/workflows/fixtures.yml` runs both of the above every Monday and on demand: the compat
+snapshots, and `hack/plan-smoke.sh --known-good`. It is separate from the pipeline because it
+depends on things outside this repository: two other projects' examples, and `:latest` base
+images and Wolfi packages that change under a fixed commit. A fixture that detection builds
+correctly belongs in `hack/plan-smoke.known-good`; the workflow then fails when it stops
+building. Run it by hand with other arguments (`--all`, `--compat`, fixture names) to look
+further.

@@ -1,0 +1,5 @@
+# Fixtures `hack/plan-smoke.sh --known-good` builds and runs: the scheduled workflow fails when
+# one of them stops working. One name per line.
+rust-cargo
+node-npm
+python-pip

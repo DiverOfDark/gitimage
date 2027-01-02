@@ -1,0 +1,66 @@
+[
+  {
+    "version": "1.0",
+    "metadata": {
+      "project_name": "app",
+      "language": "F#",
+      "build_system": ".NET",
+      "reasoning": "Detected from fsharp-api.fsproj",
+      "substitutions": [
+        {
+          "requested": "aspnet-6-runtime",
+          "used": "aspnet-10-runtime"
+        },
+        {
+          "requested": "dotnet-6-sdk",
+          "used": "dotnet-10-sdk"
+        }
+      ]
+    },
+    "build": {
+      "packages": [
+        "dotnet-10-sdk",
+        "ca-certificates"
+      ],
+      "env": {
+        "DOTNET_CLI_HOME": "/root",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "DOTNET_NOLOGO": "1",
+        "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1"
+      },
+      "commands": [
+        "rm -f global.json",
+        "dotnet restore",
+        "dotnet publish -c Release -o out"
+      ],
+      "cache": [
+        ".nuget/packages",
+        "bin",
+        "obj"
+      ]
+    },
+    "runtime": {
+      "packages": [
+        "aspnet-10-runtime",
+        "ca-certificates"
+      ],
+      "env": {
+        "DOTNET_ROLL_FORWARD": "LatestMajor"
+      },
+      "copy": [
+        {
+          "from": "out/",
+          "to": "/app"
+        }
+      ],
+      "command": [
+        "dotnet",
+        "/app/fsharp-api.dll"
+      ],
+      "workdir": "/app",
+      "ports": [
+        5000
+      ]
+    }
+  }
+]
