@@ -181,17 +181,23 @@ impl LLBBuilder {
     /// Mounts input `input` (`-1`: an empty directory) writable; what the step leaves there
     /// is its output `output`.
     ///
-    /// The only way this graph mounts an input, also one a step merely reads. For a mount
-    /// that is read-only or has no output, BuildKit keys the step's cache on a hash of the
-    /// mounted content, and computing it fails under Kata ("operation not supported"); a
-    /// read-only mount of a snapshot with several layers also cannot be mounted under Sysbox.
-    /// A writable mount with an output is what a Dockerfile `RUN` has for its root.
+    /// The only way this graph mounts an input, also one a step merely reads:
+    ///
+    /// - Writable with an output, like the root of a Dockerfile `RUN`, is an ordinary
+    ///   overlay. A read-only mount of a snapshot with several layers is an overlay with no
+    ///   upper directory, which BuildKit cannot mount under Sysbox.
+    /// - Content-based caching is off. By default BuildKit keys a step's cache on a hash of
+    ///   each input mounted whole, and the hash reads extended attributes: on a Kata node
+    ///   whose virtiofs share has none, with BuildKit's state on an `emptyDir`, that fails
+    ///   with "failed to create hash for : operation not supported". The hash would buy
+    ///   little here: a step that reads the repository runs again for every commit anyway.
     pub(crate) fn layer_mount(&self, input: i64, output: i64, dest: &str) -> pb::Mount {
         pb::Mount {
             input,
             dest: dest.into(),
             output,
             mount_type: pb::MountType::Bind as i32,
+            content_cache: pb::MountContentCache::Off as i32,
             ..Default::default()
         }
     }
