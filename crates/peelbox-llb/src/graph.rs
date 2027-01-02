@@ -159,8 +159,10 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
              || echo '{RUN_AS_GROUP}' >> /runtime-root/etc/group; }}",
             packages.join(" ")
         );
+        // Output 0 is the runtime root; the step's own root is output 1, which nothing uses
+        // (see `LLBBuilder::layer_mount` for why it is an output at all).
         let mounts = vec![
-            builder.readonly_mount(0, "/"),
+            builder.layer_mount(0, 1, "/"),
             builder.layer_mount(-1, 0, "/runtime-root"),
             builder.scratch_mount("/tmp"),
         ];
@@ -225,10 +227,10 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
             script.push(format!("chown {RUN_AS} {}", entered.join(" ")));
         }
         // The build's root filesystem supplies the shell and cp; /out starts as the runtime
-        // base and is the result.
+        // base and is the result, output 0. Outputs 1 and 2 are not used.
         let mut mounts = vec![
-            builder.readonly_mount(0, "/"),
-            builder.discarded_mount(1, "/app"),
+            builder.layer_mount(0, 1, "/"),
+            builder.layer_mount(1, 2, "/app"),
             builder.layer_mount(2, 0, "/out"),
         ];
         mounts.extend(cache_mounts(builder));
