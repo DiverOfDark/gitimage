@@ -9,6 +9,8 @@ export interface BuildRecord {
   sourceRevision?: string;
   reason?: string;
   message?: string;
+  /** builder: detect: what was detected, e.g. Rust/Cargo/Actix Web. */
+  detected?: string;
   finishedAt: string;
 }
 

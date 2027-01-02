@@ -11,7 +11,7 @@
 //! PEELBOX_UPDATE_SNAPSHOTS=1 cargo test -p peelbox-pipeline --test static_e2e
 //! ```
 //!
-//! The last form rewrites the existing snapshots from the current output: review the diff.
+//! The last form rewrites the snapshots that no longer match: review the diff.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -97,24 +97,22 @@ fn run(fixture: &Fixture, index: Arc<WolfiPackageIndex>) -> Result<(), Failed> {
         };
     }
     let mut detected = detected.map_err(|e| e.to_string())?;
-
+    let mut expected = read_snapshot(&snapshot)?;
+    detected.sort_by(|a, b| a.metadata.project_name.cmp(&b.metadata.project_name));
+    expected.sort_by(|a, b| a.metadata.project_name.cmp(&b.metadata.project_name));
+    if detected == expected {
+        return Ok(());
+    }
     if std::env::var_os("PEELBOX_UPDATE_SNAPSHOTS").is_some() {
         let json = serde_json::to_string_pretty(&detected)?;
         std::fs::write(&snapshot, format!("{json}\n"))?;
         return Ok(());
     }
-
-    let mut expected = read_snapshot(&snapshot)?;
-    detected.sort_by(|a, b| a.metadata.project_name.cmp(&b.metadata.project_name));
-    expected.sort_by(|a, b| a.metadata.project_name.cmp(&b.metadata.project_name));
-    if detected != expected {
-        return Err(format!(
-            "detection differs from {SNAPSHOT} (left: detected, right: snapshot)\n{}",
-            pretty_assertions::Comparison::new(&detected, &expected)
-        )
-        .into());
-    }
-    Ok(())
+    Err(format!(
+        "detection differs from {SNAPSHOT} (left: detected, right: snapshot)\n{}",
+        pretty_assertions::Comparison::new(&detected, &expected)
+    )
+    .into())
 }
 
 /// A snapshot is a list of builds; a single object is accepted for a one-service fixture.

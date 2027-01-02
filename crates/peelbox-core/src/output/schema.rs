@@ -52,6 +52,21 @@ pub struct BuildMetadata {
     pub framework: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub reasoning: String,
+    /// Versioned packages the repository asked for that Wolfi does not have, and what the
+    /// build uses instead.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub substitutions: Vec<Substitution>,
+}
+
+/// `requested` (`ruby-2.6`) is not a Wolfi package; the build uses `used` (`ruby-3.0`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Substitution {
+    pub requested: String,
+    pub used: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -104,6 +119,7 @@ mod tests {
                 build_system: "cargo".to_string(),
                 framework: None,
                 reasoning: "Detected Cargo.toml".to_string(),
+                substitutions: Vec::new(),
             },
             build: BuildStage {
                 packages: vec!["rust".to_string(), "build-base".to_string()],

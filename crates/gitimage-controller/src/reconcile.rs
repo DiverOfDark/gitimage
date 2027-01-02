@@ -460,6 +460,7 @@ fn record(revision: &str, outcome: BuildOutcome) -> BuildRecord {
         source_revision: None,
         reason: None,
         message: None,
+        detected: None,
         attempt: None,
         finished_at: now_rfc3339(),
     }
@@ -481,6 +482,51 @@ fn clone_message(pod: &Pod) -> (Option<i32>, Option<String>) {
         .and_then(|m| m.split_whitespace().nth(1))
         .map(str::to_string);
     (Some(t.exit_code), tree)
+}
+
+/// What the `plan` init container of a `builder: detect` build ended with: its exit code and
+/// its termination message.
+fn plan_result(pod: &Pod) -> Option<(i32, String)> {
+    pod.status
+        .as_ref()?
+        .init_container_statuses
+        .as_ref()?
+        .iter()
+        .find(|c| c.name == "plan")?
+        .state
+        .as_ref()?
+        .terminated
+        .as_ref()
+        .map(|t| (t.exit_code, t.message.clone().unwrap_or_default()))
+}
+
+/// What a successful `plan` detected, from its termination message: `Rust/Cargo/Actix Web`
+/// out of `planned <service> <stack>`, and `(ruby-3.0 instead of ruby-2.6)` after it for every
+/// `substituted <requested> <used>` line.
+fn detected(message: &str) -> Option<String> {
+    let mut lines = message.lines();
+    let (_service, stack) = lines.next()?.strip_prefix("planned ")?.split_once(' ')?;
+    let substituted: Vec<String> = lines
+        .filter_map(|line| {
+            let (requested, used) = line.strip_prefix("substituted ")?.split_once(' ')?;
+            Some(format!("{used} instead of {requested}"))
+        })
+        .collect();
+    Some(if substituted.is_empty() {
+        stack.to_string()
+    } else {
+        format!("{stack} ({})", substituted.join(", "))
+    })
+}
+
+/// The `DetectFailed` message for a `plan` that exited `code`, and whether building again
+/// could help: it cannot when detection has spoken (nothing to build, or a service to choose).
+fn plan_failure(code: i32, message: &str) -> (String, bool) {
+    match code {
+        keys::PLAN_EXIT_NOTHING_DETECTED => (message.to_string(), false),
+        keys::PLAN_EXIT_SERVICE_NEEDED => (format!("{message} (spec.build.detect.service)"), false),
+        _ => (message.to_string(), true),
+    }
 }
 
 /// A container the runtime could not start (`StartError`: sysbox or Kata failing to set it up,
@@ -892,6 +938,9 @@ async fn start_build(
         Ok(cfg) => cfg,
         Err(msg) => return Ok(Started::InvalidSpec(msg)),
     };
+    if let Err(msg) = job::check_builder(gi, &cfg) {
+        return Ok(Started::InvalidSpec(msg));
+    }
     if !ensure_state_claim(ctx, &cfg, gi).await? {
         return Ok(Started::WaitingForStateVolume);
     }
@@ -1070,6 +1119,10 @@ async fn inspect_finished(
                 Ok(Some(d)) => Finished::Record(BuildRecord {
                     digest: Some(d.to_string()),
                     context_tree: tree,
+                    detected: pod
+                        .as_ref()
+                        .and_then(plan_result)
+                        .and_then(|(_, message)| detected(&message)),
                     ..record(sha, BuildOutcome::Built)
                 }),
                 Ok(None) => Finished::Record(BuildRecord {
@@ -1119,6 +1172,20 @@ async fn inspect_finished(
             {
                 return Finished::Record(BuildRecord {
                     reason: Some(fail::CLONE_FAILED.into()),
+                    ..record(sha, BuildOutcome::Failed)
+                });
+            }
+            if let Some((code, message)) = pod.as_ref().and_then(plan_result)
+                && code != 0
+            {
+                let (message, may_pass) = plan_failure(code, message.trim());
+                // E.g. the package index could not be fetched.
+                if may_pass && job_retries(job) < MAX_ATTEMPTS {
+                    return Finished::Retry;
+                }
+                return Finished::Record(BuildRecord {
+                    reason: Some(fail::DETECT_FAILED.into()),
+                    message: (!message.is_empty()).then(|| truncate(&message, 512)),
                     ..record(sha, BuildOutcome::Failed)
                 });
             }
@@ -1519,9 +1586,13 @@ async fn reconcile_inner(gi: Arc<GitImage>, ctx: Arc<Ctx>) -> Result<Action, Err
                             EventType::Normal,
                             "BuildSucceeded",
                             format!(
-                                "Built {} as {}",
+                                "Built {} as {}{}",
                                 short(&sha),
-                                rec.digest.clone().unwrap_or_default()
+                                rec.digest.clone().unwrap_or_default(),
+                                rec.detected
+                                    .as_ref()
+                                    .map(|d| format!(": detected {d}"))
+                                    .unwrap_or_default()
                             ),
                         ),
                         BuildOutcome::Reused => (
@@ -1555,6 +1626,12 @@ async fn reconcile_inner(gi: Arc<GitImage>, ctx: Arc<Ctx>) -> Result<Action, Err
                             {
                                 rec.message = Some(truncate(&detail, 512));
                             }
+                            // BuildKit never ran: the reason is the plan's own.
+                            let detail = if rec.reason.as_deref() == Some(fail::DETECT_FAILED) {
+                                rec.message.clone().unwrap_or_default()
+                            } else {
+                                detail
+                            };
                             (
                                 EventType::Warning,
                                 "BuildFailed",
@@ -2325,6 +2402,82 @@ mod tests {
         t.exit_code = 1;
         t.reason = Some("Error".into());
         assert_eq!(runtime_start_error(&failed), None);
+    }
+
+    fn pod_with_plan(exit_code: i32, message: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "status": {
+                "initContainerStatuses": [
+                    { "name": "clone", "image": "i", "imageID": "", "ready": true, "restartCount": 0,
+                      "state": { "terminated": { "exitCode": 0, "message": "cloned tree1" } } },
+                    { "name": "plan", "image": "i", "imageID": "", "ready": exit_code == 0, "restartCount": 0,
+                      "state": { "terminated": { "exitCode": exit_code, "message": message } } },
+                ]
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn what_a_plan_detected_comes_from_its_termination_message() {
+        let pod = pod_with_plan(0, "planned hello-world Rust/Cargo/Actix Web");
+        let (code, message) = plan_result(&pod).unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(detected(&message).as_deref(), Some("Rust/Cargo/Actix Web"));
+
+        assert_eq!(
+            detected("planned api Ruby/Bundler\nsubstituted ruby-2.6 ruby-3.0\nsubstituted ruby-2.6-dev ruby-3.0-dev")
+                .as_deref(),
+            Some("Ruby/Bundler (ruby-3.0 instead of ruby-2.6, ruby-3.0-dev instead of ruby-2.6-dev)")
+        );
+        // A service without a name.
+        assert_eq!(detected("planned  Go/go mod").as_deref(), Some("Go/go mod"));
+        assert_eq!(
+            detected("nothing to build: no supported manifest found"),
+            None
+        );
+        assert_eq!(detected(""), None);
+
+        // A Dockerfile build has no plan container.
+        let mut dockerfile = pod;
+        dockerfile
+            .status
+            .as_mut()
+            .unwrap()
+            .init_container_statuses
+            .as_mut()
+            .unwrap()
+            .pop();
+        assert_eq!(plan_result(&dockerfile), None);
+    }
+
+    #[test]
+    fn a_failed_plan_is_final_only_when_detection_has_spoken() {
+        assert_eq!(
+            plan_failure(
+                keys::PLAN_EXIT_NOTHING_DETECTED,
+                "nothing to build: no supported manifest found"
+            ),
+            (
+                "nothing to build: no supported manifest found".to_string(),
+                false
+            )
+        );
+        assert_eq!(
+            plan_failure(
+                keys::PLAN_EXIT_SERVICE_NEEDED,
+                "several services found (api, worker): choose one"
+            ),
+            (
+                "several services found (api, worker): choose one (spec.build.detect.service)"
+                    .to_string(),
+                false
+            )
+        );
+        // Anything else may pass on another attempt.
+        let (message, may_pass) = plan_failure(1, "fetch the Wolfi package index: timed out");
+        assert_eq!(message, "fetch the Wolfi package index: timed out");
+        assert!(may_pass);
     }
 
     #[test]

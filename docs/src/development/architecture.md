@@ -27,9 +27,12 @@ Builds without a Dockerfile come from peelbox, which keeps its own crate names:
 
 `gitimage plan` turns a checked-out repository into an LLB definition, which stock
 `buildctl build` reads from stdin with no frontend, and an image config, which travels as the
-`containerimage.config` attribute of `--output`. The controller does not run it yet;
-[the plan](https://github.com/DiverOfDark/gitimage/blob/main/docs/plans/peelbox-integration.md)
-describes the wiring. `gitimage plan --context-dir . --dry-run` prints what it would build.
+`containerimage.config` attribute of `--output`. For a GitImage with `builder: detect` the
+Job builder adds it as the `plan` init container after `clone`, and wraps BuildKit's command
+so that `buildctl` gets both (`planned_build_wrapper` in `job.rs`). `gitimage plan
+--context-dir . --dry-run` prints what it would build.
+[The plan](https://github.com/DiverOfDark/gitimage/blob/main/docs/plans/peelbox-integration.md)
+lists what is still to do.
 
 `peelbox-llb/src/pb.rs` is BuildKit's `ops.proto` compiled to Rust and
 checked in: `hack/gen-llb-proto.sh <buildkit tag>` regenerates it, with no `protoc`.

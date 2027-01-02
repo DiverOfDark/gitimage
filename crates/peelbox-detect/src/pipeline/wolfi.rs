@@ -32,8 +32,36 @@ const PREFER_STABLE_PACKAGES: &[(&str, usize)] = &[
     ("erlang", 2), // Erlang 27+ has escript compilation issues with popular packages (e.g. simplifile)
 ];
 
+/// Whether a package name asks for a version: `ruby-2.6`, `dotnet-6-sdk`; not `rust`.
+fn names_a_version(package: &str) -> bool {
+    package
+        .split('-')
+        .skip(1)
+        .any(|part| part.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// Resolve generic package names to versioned Wolfi package names.
-pub(crate) fn resolve_wolfi_packages(packages: &mut [String], wolfi: &WolfiPackageIndex) {
+///
+/// Returns the substitutions: each package that asked for a version Wolfi does not have, and
+/// the package used instead.
+pub(crate) fn resolve_wolfi_packages(
+    packages: &mut [String],
+    wolfi: &WolfiPackageIndex,
+) -> Vec<Substitution> {
+    let requested = packages.to_vec();
+    resolve_packages(packages, wolfi);
+    requested
+        .into_iter()
+        .zip(packages.iter())
+        .filter(|(requested, used)| requested != *used && names_a_version(requested))
+        .map(|(requested, used)| Substitution {
+            requested,
+            used: used.clone(),
+        })
+        .collect()
+}
+
+fn resolve_packages(packages: &mut [String], wolfi: &WolfiPackageIndex) {
     for pkg in packages.iter_mut() {
         // Skip if already exists in Wolfi (versioned or generic like "build-base")
         if wolfi.has_package(pkg) {
@@ -206,6 +234,54 @@ pub(crate) fn resolve_wolfi_packages(packages: &mut [String], wolfi: &WolfiPacka
                     *pkg = dev_pkg;
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_wolfi_lacks_is_replaced_and_reported() {
+        let wolfi = WolfiPackageIndex::for_tests();
+        let mut packages: Vec<String> = ["ruby-2.6", "go-1.18", "rust", "build-base", "nodejs-22"]
+            .map(String::from)
+            .to_vec();
+
+        let substitutions = resolve_wolfi_packages(&mut packages, &wolfi);
+
+        assert!(
+            packages.iter().all(|p| wolfi.has_package(p)),
+            "{packages:?}"
+        );
+        // `rust` asked for no version, and `nodejs-22` exists: neither is a substitution.
+        let requested: Vec<&str> = substitutions.iter().map(|s| s.requested.as_str()).collect();
+        assert_eq!(requested, ["ruby-2.6", "go-1.18"]);
+        assert_eq!(substitutions[0].used, packages[0]);
+        assert_eq!(substitutions[1].used, packages[1]);
+        assert_eq!(packages[4], "nodejs-22");
+    }
+
+    #[test]
+    fn which_names_ask_for_a_version() {
+        for versioned in [
+            "ruby-2.6",
+            "dotnet-6-sdk",
+            "python-3.9",
+            "ruby-2.6-dev",
+            "openjdk-17",
+        ] {
+            assert!(names_a_version(versioned), "{versioned}");
+        }
+        for generic in [
+            "rust",
+            "build-base",
+            "erlang-dev",
+            "ca-certificates",
+            "py3-pip",
+        ] {
+            assert!(!names_a_version(generic), "{generic}");
         }
     }
 }
