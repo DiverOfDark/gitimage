@@ -1,0 +1,14 @@
+# Generates crates/peelbox-llb/src/pb.rs from crates/peelbox-llb/proto/ops.proto.
+# Not a member of the gitimage workspace: run it through hack/gen-llb-proto.sh.
+[package]
+name = "llb-proto-gen"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Pure-Rust protobuf compiler, so nobody needs protoc.
+protox = "0.10.0"
+prost-build = "0.14.6"
+
+[workspace]

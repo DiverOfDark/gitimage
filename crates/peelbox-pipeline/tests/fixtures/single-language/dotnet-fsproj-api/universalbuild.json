@@ -1,0 +1,60 @@
+[
+  {
+    "version": "1.0",
+    "metadata": {
+      "project_name": "app",
+      "language": "F#",
+      "build_system": ".NET",
+      "framework": "ASP.NET Core",
+      "reasoning": "Detected from FSharpApi.fsproj"
+    },
+    "build": {
+      "packages": [
+        "dotnet-8-sdk",
+        "ca-certificates"
+      ],
+      "env": {
+        "DOTNET_CLI_HOME": "/root",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "DOTNET_NOLOGO": "1",
+        "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1"
+      },
+      "commands": [
+        "rm -f global.json",
+        "dotnet restore",
+        "dotnet publish -c Release -o out"
+      ],
+      "cache": [
+        ".nuget/packages",
+        "bin",
+        "obj"
+      ]
+    },
+    "runtime": {
+      "packages": [
+        "aspnet-8-runtime",
+        "ca-certificates"
+      ],
+      "env": {
+        "ASPNETCORE_URLS": "http://0.0.0.0:5000"
+      },
+      "copy": [
+        {
+          "from": "out/",
+          "to": "/app"
+        }
+      ],
+      "command": [
+        "dotnet",
+        "/app/FSharpApi.dll"
+      ],
+      "workdir": "/app",
+      "ports": [
+        5000
+      ],
+      "health": {
+        "endpoint": "/health"
+      }
+    }
+  }
+]

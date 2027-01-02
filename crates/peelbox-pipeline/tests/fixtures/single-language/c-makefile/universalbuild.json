@@ -1,0 +1,47 @@
+[
+  {
+    "version": "1.0",
+    "metadata": {
+      "project_name": "server",
+      "language": "C",
+      "build_system": "Make",
+      "reasoning": "Detected from Makefile"
+    },
+    "build": {
+      "packages": [
+        "make",
+        "build-base",
+        "gcc",
+        "ca-certificates"
+      ],
+      "env": {},
+      "commands": [
+        "make"
+      ],
+      "cache": []
+    },
+    "runtime": {
+      "packages": [
+        "glibc",
+        "ca-certificates"
+      ],
+      "env": {},
+      "copy": [
+        {
+          "from": "server",
+          "to": "/app/server"
+        }
+      ],
+      "command": [
+        "/app/server"
+      ],
+      "workdir": "/app",
+      "ports": [
+        8080
+      ],
+      "health": {
+        "endpoint": "/health"
+      }
+    }
+  }
+]

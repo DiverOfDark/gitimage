@@ -1,0 +1,29 @@
+[package]
+name = "peelbox-detect"
+description = "Static detection: a repository's manifests to one UniversalBuild per service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+peelbox-core = { workspace = true }
+peelbox-wolfi = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde-saphyr = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+ignore = { workspace = true }
+regex = "1.13.2"
+toml = "1.2.3"
+roxmltree = "0.21.3"
+glob = "0.3.4"
+# Parsers and detectors register themselves with `inventory::submit!`.
+inventory = "0.3.29"
+
+[dev-dependencies]
+peelbox-wolfi = { workspace = true, features = ["test-index"] }
+tempfile = "3"
+
+[lints]
+workspace = true

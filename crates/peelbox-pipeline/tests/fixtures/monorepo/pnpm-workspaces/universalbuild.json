@@ -1,0 +1,55 @@
+[
+  {
+    "version": "1.0",
+    "metadata": {
+      "project_name": "@monorepo/web",
+      "language": "JavaScript",
+      "build_system": "pnpm",
+      "framework": "Express",
+      "reasoning": "Detected from package.json in apps/web"
+    },
+    "build": {
+      "packages": [
+        "nodejs-25",
+        "pnpm",
+        "ca-certificates"
+      ],
+      "env": {},
+      "commands": [
+        "pnpm config set dangerously-allow-all-builds true",
+        "pnpm install",
+        "cd apps/web && pnpm run build"
+      ],
+      "cache": [
+        ".npm"
+      ]
+    },
+    "runtime": {
+      "packages": [
+        "nodejs-25",
+        "pnpm",
+        "busybox",
+        "dumb-init",
+        "ca-certificates"
+      ],
+      "env": {},
+      "copy": [
+        {
+          "from": ".",
+          "to": "/app/"
+        }
+      ],
+      "command": [
+        "pnpm",
+        "start"
+      ],
+      "workdir": "/app/apps/web",
+      "ports": [
+        3000
+      ],
+      "health": {
+        "endpoint": "/health"
+      }
+    }
+  }
+]

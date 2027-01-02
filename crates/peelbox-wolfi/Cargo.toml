@@ -1,0 +1,18 @@
+[package]
+name = "peelbox-wolfi"
+description = "Wolfi package index: which packages and versions exist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# `WolfiPackageIndex::for_tests()`: the frozen index in testdata/, for unit tests and fixtures.
+test-index = []
+
+[dependencies]
+anyhow = { workspace = true }
+flate2 = "1.2.0"
+tar = "0.4.47"
+
+[lints]
+workspace = true

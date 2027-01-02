@@ -1,0 +1,15 @@
+[package]
+name = "peelbox-core"
+description = "UniversalBuild: what detection decides about a repository and the LLB generator builds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

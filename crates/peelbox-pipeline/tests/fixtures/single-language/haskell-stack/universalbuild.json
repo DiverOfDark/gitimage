@@ -1,0 +1,59 @@
+[
+  {
+    "version": "1.0",
+    "metadata": {
+      "project_name": "my-haskell-app",
+      "language": "Haskell",
+      "build_system": "Stack",
+      "reasoning": "Detected from stack.yaml"
+    },
+    "build": {
+      "packages": [
+        "build-base",
+        "gcc",
+        "glibc-dev",
+        "gmp-dev",
+        "zlib-dev",
+        "ncurses-dev",
+        "libffi-dev",
+        "posix-libc-utils",
+        "xz",
+        "ca-certificates",
+        "curl",
+        "bash"
+      ],
+      "env": {
+        "PATH": "/root/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      },
+      "commands": [
+        "curl -sSL https://downloads.haskell.org/~ghcup/x86_64-linux-ghcup -o /usr/local/bin/ghcup && chmod +x /usr/local/bin/ghcup",
+        "ghcup install ghc --set && ghcup install stack --set",
+        "stack build --system-ghc --allow-different-user --copy-bins --local-bin-path .stack-bin"
+      ],
+      "cache": [
+        ".stack",
+        ".stack-work"
+      ]
+    },
+    "runtime": {
+      "packages": [
+        "glibc",
+        "gmp",
+        "zlib",
+        "ca-certificates"
+      ],
+      "env": {},
+      "copy": [
+        {
+          "from": ".stack-bin/my-haskell-app",
+          "to": "/app/my-haskell-app"
+        }
+      ],
+      "command": [
+        "/app/my-haskell-app"
+      ],
+      "workdir": "/app",
+      "ports": []
+    }
+  }
+]
