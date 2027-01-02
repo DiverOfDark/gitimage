@@ -1,5 +1,87 @@
-# Fixtures `hack/plan-smoke.sh --known-good` builds and runs: the scheduled workflow fails when
-# one of them stops working. One name per line.
-rust-cargo
+# Fixtures `hack/plan-smoke.sh --known-good` builds and runs: every service of each built, started
+# and checked on 2027-01-02. The weekly workflow fails when one of them stops working.
+# One fixture per line.
+#
+# Not here, because they do not build or run today (all fail the same way as root):
+#   elixir-ecto, elixir-mix      Wolfi has no elixir package any more
+#   ruby-bundler, ruby-with-node  Sinatra 3.2 does not load on the Ruby detection picks (4.1)
+#   rust-openssl                  its openssl-sys 0.9.111 fails to build; Wolfi ships OpenSSL 4
+#   zig-build, zig-plain          they do not compile with the Zig version Wolfi ships
+#   uv-workspace                  its `app` member has nothing to run and exits on start
+bazel-build
+bazel-multi-language
+bun-workspaces
+c-makefile
+cargo-workspace
+clojure-lein
+cpp-cmake
+cpp-makefile
+cpp-meson
+deno-2
+deno-fresh
+deno-simple
+dotnet-csproj
+dotnet-fsproj-api
+dotnet-fsproj-cli
+go-cmd
+go-gin
+go-mod
+go-workspaces
+gradle-java-app
+gradle-multiproject
+haskell-cabal
+haskell-stack
+java-gradle
+java-maven
+java-maven-wrapper
+java-spring-boot-2
+java-spring-boot-3
+kotlin-gradle
+maven-multimodule
+moon-workspace
+node-angular-ssr
+node-astro-server
+node-corepack
 node-npm
+node-nuxt
+node-pnpm
+node-prisma
+node-puppeteer
+node-react-router-v7
+node-sveltekit
+node-tanstack-start
+node-vite-lit
+node-vite-preact
+node-vite-solid
+node-vite-svelte
+node-vite-vanilla
+node-yarn
+node-yarn-3
+node-yarn-4
+npm-workspaces
+nx-workspace
+php-composer
+php-laravel-react
+php-symfony
+php-vanilla
+pnpm-workspaces
+polyglot
+python-cli
+python-conda
+python-flask
+python-pdm
 python-pip
+python-pipenv
+python-poetry
+python-procfile
+python-setup-py
+ruby-sinatra
+rust-cargo
+rust-custom-toolchain
+rust-custom-version
+rust-multiple-bins
+rust-workspace
+scala-sbt
+turborepo
+turborepo-multi-stack
+yarn-workspaces
