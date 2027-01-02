@@ -143,6 +143,7 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
         built = ((step, 0), (step, 1));
     }
 
+    // The edge a later step, or the image, takes the runtime root from.
     let runtime_root = {
         let mut packages: Vec<&str> = BASE_PACKAGES.to_vec();
         packages.extend(spec.runtime.packages.iter().map(String::as_str));
@@ -172,19 +173,20 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
              && chown {RUN_AS} /runtime-root{RUN_AS_HOME} && chmod 700 /runtime-root{RUN_AS_HOME}",
             packages.join(" ")
         );
-        // Output 0 is the runtime root; the step's own root is output 1, which nothing uses
-        // (see `LLBBuilder::layer_mount` for why it is an output at all).
+        // Output 1 is the runtime root. Output 0, the step's own root, is not used (see
+        // `LLBBuilder::layer_mount` for why it is an output at all).
         let mounts = vec![
-            builder.layer_mount(0, 1, "/"),
-            builder.layer_mount(-1, 0, "/runtime-root"),
+            builder.layer_mount(0, 0, "/"),
+            builder.layer_mount(-1, 1, "/runtime-root"),
             builder.scratch_mount("/tmp"),
         ];
-        builder.create_exec(
+        let installed = builder.create_exec(
             "Install runtime packages",
             &[(wolfi_base, 0)],
             mounts,
             shell(script, vec![PATH.into(), SOURCE_DATE_EPOCH.into()]),
-        )
+        );
+        (installed, 1)
     };
 
     let image = if spec.runtime.copy.is_empty() {
@@ -239,20 +241,21 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
             script.push(format!("chown {RUN_AS} {}", entered.join(" ")));
         }
         // The build's root filesystem supplies the shell and cp; /out starts as the runtime
-        // root and is the result, output 0. Outputs 1 and 2 are not used.
+        // root and is the result, output 2. Outputs 0 and 1 are not used.
         let mut mounts = vec![
-            builder.layer_mount(0, 1, "/"),
-            builder.layer_mount(1, 2, "/app"),
-            builder.layer_mount(2, 0, "/out"),
+            builder.layer_mount(0, 0, "/"),
+            builder.layer_mount(1, 1, "/app"),
+            builder.layer_mount(2, 2, "/out"),
         ];
         mounts.extend(cache_mounts(builder));
-        builder.create_exec(
+        let copied = builder.create_exec(
             "Copy artifacts",
-            &[built.0, built.1, (runtime_root, 0)],
+            &[built.0, built.1, runtime_root],
             mounts,
             shell(script.join(" && "), vec![SOURCE_DATE_EPOCH.into()]),
-        )
+        );
+        (copied, 2)
     };
 
-    builder.create_output_reference((image, 0));
+    builder.create_output_reference(image);
 }
