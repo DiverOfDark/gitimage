@@ -9,6 +9,7 @@ expression: "serde_json::to_string_pretty(&config).unwrap()"
       "/app/hello"
     ],
     "Env": [
+      "HOME=/home/nonroot",
       "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
       "PORT=8080",
       "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"

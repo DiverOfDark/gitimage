@@ -144,6 +144,7 @@ fn image_config_defaults() {
     assert_eq!(
         config["config"]["Env"],
         serde_json::json!([
+            "HOME=/home/nonroot",
             "PATH=/opt/bin",
             "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
         ])

@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 
 use crate::builder::Platform;
 
-/// What the base image's own config sets; a build from raw LLB does not inherit it.
-const DEFAULT_ENV: [(&str, &str); 2] = [
+/// What the base image's own config sets, which a build from raw LLB does not inherit, and
+/// the user's home directory: package managers keep their caches there.
+const DEFAULT_ENV: [(&str, &str); 3] = [
+    ("HOME", crate::graph::RUN_AS_HOME),
     (
         "PATH",
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",

@@ -18,7 +18,7 @@ expression: describe(&definition).unwrap()
     /app/.cargo <- cache team-a/hello/.cargo
     /app/target <- cache team-a/hello/target
 5 exec "Install runtime packages" inputs: 0:0
-    args: ["sh", "-c", "mkdir -p /runtime-root/etc/apk /runtime-root/var/lib/apk && cp -r /etc/apk/keys /runtime-root/etc/apk/ && echo \"https://packages.wolfi.dev/os\" > /runtime-root/etc/apk/repositories && apk add --root /runtime-root --no-cache --no-scripts --initdb ca-certificates glibc"]
+    args: ["sh", "-c", "mkdir -p /runtime-root/etc/apk /runtime-root/var/lib/apk && cp -r /etc/apk/keys /runtime-root/etc/apk/ && echo \"https://packages.wolfi.dev/os\" > /runtime-root/etc/apk/repositories && apk add --root /runtime-root --no-cache --no-scripts --initdb ca-certificates glibc && { ! [ -f /runtime-root/etc/passwd ] || grep -q '^nonroot:' /runtime-root/etc/passwd || echo 'nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin' >> /runtime-root/etc/passwd; } && { ! [ -f /runtime-root/etc/group ] || grep -q '^nonroot:' /runtime-root/etc/group || echo 'nonroot:x:65532:' >> /runtime-root/etc/group; }"]
     env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "SOURCE_DATE_EPOCH=0"]
     / <- input 0 (read-only)
     /runtime-root <- empty -> output 0
