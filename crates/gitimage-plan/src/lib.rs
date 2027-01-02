@@ -53,6 +53,11 @@ pub enum PlanError {
         service: String,
         services: Vec<String>,
     },
+    #[error(
+        "this build downloads an x86_64 toolchain ({command}), so it can only be built for \
+         linux/amd64, not {platform}"
+    )]
+    PlatformUnsupported { command: String, platform: String },
     #[error("{0}")]
     Detection(String),
 }
@@ -65,6 +70,8 @@ impl PlanError {
             Self::ServiceNeeded { .. } | Self::UnknownService { .. } => {
                 gitimage_api::keys::PLAN_EXIT_SERVICE_NEEDED
             }
+            // The repository or the platform must change: trying again cannot help.
+            Self::PlatformUnsupported { .. } => gitimage_api::keys::PLAN_EXIT_NOTHING_DETECTED,
             Self::Detection(_) => 1,
         }
     }
@@ -99,6 +106,19 @@ pub fn plan(request: &PlanRequest, index: Arc<WolfiPackageIndex>) -> Result<Plan
         },
     };
     build.build.env.extend(request.build_env.clone());
+    // For a few stacks detection's build commands fetch a prebuilt x86_64 toolchain.
+    if request.platform.architecture != "amd64"
+        && let Some(command) = build
+            .build
+            .commands
+            .iter()
+            .find(|c| c.contains("x86_64") || c.contains("amd64"))
+    {
+        return Err(PlanError::PlatformUnsupported {
+            command: command.chars().take(120).collect(),
+            platform: request.platform.to_string(),
+        });
+    }
 
     let definition = peelbox_llb::definition(&build, &request.platform, &request.cache_namespace);
     let image_config = peelbox_llb::image_config(&build, &request.platform, &request.labels);
@@ -234,6 +254,59 @@ mod tests {
         assert_eq!(
             err.exit_code(),
             gitimage_api::keys::PLAN_EXIT_SERVICE_NEEDED
+        );
+    }
+
+    #[test]
+    fn a_procfile_command_keeps_its_variable_and_gets_a_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "Procfile",
+            "web: gunicorn app:app --bind 0.0.0.0:$PORT\n",
+        );
+        write(dir.path(), "requirements.txt", "flask\ngunicorn\n");
+        write(
+            dir.path(),
+            "app.py",
+            "from flask import Flask\napp = Flask(__name__)\n",
+        );
+
+        let plan = plan(&request(dir.path()), index()).unwrap();
+
+        // The Procfile's command, not the framework's default, and `$PORT` still a variable.
+        assert_eq!(
+            plan.build.runtime.command,
+            ["/bin/sh", "-c", "gunicorn app:app --bind 0.0.0.0:$PORT"]
+        );
+        let packages = &plan.build.runtime.packages;
+        assert!(packages.iter().any(|p| p == "busybox"), "{packages:?}");
+    }
+
+    #[test]
+    fn an_x86_only_toolchain_is_refused_for_other_platforms() {
+        // Crystal has no Wolfi package: detection downloads the x86_64 release.
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "shard.yml",
+            "name: hello\nversion: 0.1.0\ntargets:\n  hello:\n    main: src/hello.cr\n",
+        );
+        write(dir.path(), "src/hello.cr", "puts \"hello\"\n");
+
+        let mut req = request(dir.path());
+        assert!(plan(&req, index()).is_ok(), "builds for linux/amd64");
+
+        req.platform = "linux/arm64".parse().unwrap();
+        let err = plan(&req, index()).err().unwrap();
+        assert!(
+            matches!(err, PlanError::PlatformUnsupported { .. }),
+            "{err}"
+        );
+        assert!(err.to_string().contains("not linux/arm64"), "{err}");
+        assert_eq!(
+            err.exit_code(),
+            gitimage_api::keys::PLAN_EXIT_NOTHING_DETECTED
         );
     }
 

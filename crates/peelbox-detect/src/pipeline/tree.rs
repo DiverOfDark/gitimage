@@ -41,6 +41,21 @@ pub(crate) fn build_tree(repo_path: &Path, registry: &Registry) -> Result<RepoTr
             &config_lookup,
         );
 
+        // A file may be both: a Python Procfile is a manifest (this is a Python application)
+        // and still names the command to run, which must not be lost to the framework's
+        // default.
+        if matches!(kind, FileKind::Manifest(_))
+            && let Some(parser) = config_lookup.get(filename)
+            && let Ok(content) = std::fs::read_to_string(abs_path)
+            && let Some(config) = parser.parse(&rel_path, &content)
+        {
+            debug!(file = %rel_path.display(), "Parsed config of a manifest file");
+            file_map.entry(dir.clone()).or_default().push(TypedFile {
+                path: rel_path.clone(),
+                kind: FileKind::Config(config),
+            });
+        }
+
         file_map.entry(dir).or_default().push(TypedFile {
             path: rel_path,
             kind,

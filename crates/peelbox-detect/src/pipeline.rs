@@ -40,6 +40,23 @@ pub(crate) use std::collections::HashMap;
 pub(crate) use std::path::{Path, PathBuf};
 pub(crate) use tracing::{debug, info, warn};
 
+/// Adds `busybox` to the runtime packages when the command is `sh -c ...` and no runtime
+/// package provides a shell.
+fn ensure_shell_for_shell_command(build: &mut UniversalBuild) {
+    let runs_a_shell = matches!(
+        build.runtime.command.first().map(String::as_str),
+        Some("/bin/sh" | "sh")
+    );
+    let has_shell = build
+        .runtime
+        .packages
+        .iter()
+        .any(|p| matches!(p.as_str(), "busybox" | "bash" | "dash"));
+    if runs_a_shell && !has_shell {
+        build.runtime.packages.push("busybox".into());
+    }
+}
+
 /// Run without Wolfi resolution (for testing).
 pub fn detect_without_wolfi(repo_path: &Path) -> Result<Vec<UniversalBuild>> {
     let registry = Registry::with_defaults();
@@ -157,6 +174,12 @@ pub fn detect_with_registry_and_wolfi(
     // fails `pnpm install` with ERR_PNPM_IGNORED_BUILDS).
     for build in &mut builds {
         ensure_pnpm_allow_builds(build);
+    }
+
+    // Step 4o: A command run through a shell needs one in the runtime image, which has
+    // none unless a package brings it.
+    for build in &mut builds {
+        ensure_shell_for_shell_command(build);
     }
 
     // Step 5: Resolve Wolfi package versions
