@@ -44,6 +44,21 @@ pub const CLONE_EXIT_UNCHANGED: i32 = 3;
 /// File in the clone's `--meta-dir` holding the commit's committer time (unix seconds).
 pub const META_COMMIT_TIME: &str = "commit-time";
 
+/// Exit code of `gitimage plan` when detection finds nothing it can build.
+pub const PLAN_EXIT_NOTHING_DETECTED: i32 = 4;
+/// Exit code of `gitimage plan` when detection finds several services and none is chosen, or
+/// the chosen one is not among them.
+pub const PLAN_EXIT_SERVICE_NEEDED: i32 = 5;
+
+/// File in the meta dir holding the LLB definition `gitimage plan` wrote; `buildctl build`
+/// reads it from stdin.
+pub const META_LLB: &str = "llb.pb";
+/// File in the meta dir holding one line of `--output` attributes `gitimage plan` wrote: the
+/// image config, and the commit time as the image's timestamps.
+pub const META_OUTPUT_ATTRS: &str = "output-attrs";
+/// File in the meta dir holding what `gitimage plan` detected, as JSON.
+pub const META_PLAN: &str = "plan.json";
+
 /// Build arg set to the full commit sha on every build.
 pub const ARG_REVISION: &str = "GITIMAGE_REVISION";
 /// Build arg set to the commit's committer time (unix seconds) on every build.

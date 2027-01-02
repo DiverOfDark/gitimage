@@ -1,0 +1,24 @@
+---
+source: crates/peelbox-llb/tests/graph.rs
+expression: "serde_json::to_string_pretty(&config).unwrap()"
+---
+{
+  "architecture": "amd64",
+  "config": {
+    "Entrypoint": [
+      "/app/hello"
+    ],
+    "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "PORT=8080"
+    ],
+    "ExposedPorts": {
+      "8080/tcp": {}
+    },
+    "Labels": {
+      "org.opencontainers.image.revision": "abc123"
+    },
+    "WorkingDir": "/app"
+  },
+  "os": "linux"
+}

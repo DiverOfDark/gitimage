@@ -1,0 +1,27 @@
+[package]
+name = "gitimage-plan"
+description = "gitimage plan: detect what a repository needs and write the build graph for BuildKit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gitimage-api = { workspace = true }
+peelbox-core = { workspace = true }
+peelbox-wolfi = { workspace = true }
+peelbox-pipeline = { workspace = true }
+peelbox-llb = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+peelbox-wolfi = { workspace = true, features = ["test-index"] }
+tempfile = "3"
+
+[lints]
+workspace = true

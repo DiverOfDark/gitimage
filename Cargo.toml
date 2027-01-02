@@ -17,6 +17,7 @@ gitimage-controller = { path = "crates/gitimage-controller" }
 gitimage-webhook = { path = "crates/gitimage-webhook" }
 gitimage-node = { path = "crates/gitimage-node" }
 gitimage-tls = { path = "crates/gitimage-tls" }
+gitimage-plan = { path = "crates/gitimage-plan" }
 # Dockerfile-less builds: detection and the LLB build graph (docs/plans/peelbox-integration.md).
 peelbox-core = { path = "crates/peelbox-core" }
 peelbox-wolfi = { path = "crates/peelbox-wolfi" }
@@ -58,7 +59,6 @@ hmac = "0.13.0"
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 uuid = { version = "1.29.1", features = ["v4"] }
 hex = "0.4"
-ignore = "0.4.35"
 prost = "0.14.6"
 insta = { version = "1.49.0", features = ["yaml"] }
 
