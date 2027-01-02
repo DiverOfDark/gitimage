@@ -3,15 +3,14 @@
 //! ```text
 //! wolfi-base ── apk add build packages ── build commands (context at /app, cache mounts)
 //!     │                                          │ root and /app
-//!     └── apk add --root /runtime-root ──┐       │
-//! glibc-dynamic ─────────────────────── merge ── copy artifacts ── result
+//!     └── apk add --root /runtime-root ───── copy artifacts ── result
 //! ```
 //!
-//! The runtime packages are installed into an empty directory, which becomes a layer of its
-//! own on top of `glibc-dynamic`. The result therefore has no package manager and no shell
-//! unless a runtime package brings one, and no layer of `wolfi-base`. It does keep apk's
-//! database of what was installed, which is how a vulnerability scanner or an SBOM tool knows
-//! the image's packages.
+//! The runtime packages are installed into an empty directory, and that directory is the
+//! image: it starts from nothing, not from a base image. The result therefore has no package
+//! manager and no shell unless a runtime package brings one, and no layer of `wolfi-base`. It
+//! does keep apk's database of what was installed, which names every package in the image
+//! for a vulnerability scanner or an SBOM tool.
 //!
 //! The image runs as [`RUN_AS`], and what the build copies into it belongs to that user.
 
@@ -21,15 +20,27 @@ use crate::builder::LLBBuilder;
 use crate::pb;
 
 const WOLFI_BASE_IMAGE: &str = "cgr.dev/chainguard/wolfi-base:latest";
-const RUNTIME_BASE_IMAGE: &str = "cgr.dev/chainguard/glibc-dynamic:latest";
+/// What every image holds besides its own runtime packages: the files of a minimal Wolfi
+/// system (users and groups, `os-release`), CA certificates, and the C and C++ runtimes.
+/// It is what Chainguard's `glibc-dynamic` image holds. Installing it, instead of building
+/// on that image, keeps the graph free of MergeOp: BuildKit applies a merge by copying on
+/// the native snapshotter, and the copy lists extended attributes, which fails on a Kata
+/// node whose virtiofs share has none.
+const BASE_PACKAGES: [&str; 5] = [
+    "wolfi-baselayout",
+    "ca-certificates-bundle",
+    "glibc",
+    "libgcc",
+    "libstdc++",
+];
 const WOLFI_REPOSITORY: &str = "https://packages.wolfi.dev/os";
 const PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// Constant in the steps' environment, so their cache keys do not change with the commit.
 /// The image exporter sets the real timestamps (`source-date-epoch`).
 const SOURCE_DATE_EPOCH: &str = "SOURCE_DATE_EPOCH=0";
-/// The user and group an image runs as: `nonroot` in the base image, as in Chainguard's own.
+/// The user and group an image runs as: `nonroot`, with the ids Chainguard's own images use.
 pub(crate) const RUN_AS: &str = "65532:65532";
-/// That user's home directory, which the base image provides.
+/// That user's home directory.
 pub(crate) const RUN_AS_HOME: &str = "/home/nonroot";
 const RUN_AS_PASSWD: &str = "nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin";
 const RUN_AS_GROUP: &str = "nonroot:x:65532:";
@@ -81,7 +92,6 @@ fn in_app(path: &str) -> String {
 
 pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
     let wolfi_base = builder.create_image_source(WOLFI_BASE_IMAGE);
-    let runtime_image = builder.create_image_source(RUNTIME_BASE_IMAGE);
     let context = builder.create_local_source();
 
     let cache_mounts = |builder: &LLBBuilder| -> Vec<pb::Mount> {
@@ -133,30 +143,33 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
         built = ((step, 0), (step, 1));
     }
 
-    let runtime_base = if spec.runtime.packages.is_empty() {
-        runtime_image
-    } else {
-        let mut packages = spec.runtime.packages.clone();
-        packages.sort();
+    let runtime_root = {
+        let mut packages: Vec<&str> = BASE_PACKAGES.to_vec();
+        packages.extend(spec.runtime.packages.iter().map(String::as_str));
+        packages.sort_unstable();
+        packages.dedup();
         // `--no-scripts` skips busybox's post-install script, which is what creates its
         // applets (sh, env, ln). chroot, so the links point at /usr/bin/busybox and not into
         // /runtime-root.
-        let busybox = if packages.iter().any(|p| p == "busybox") {
+        let busybox = if packages.contains(&"busybox") {
             " && chroot /runtime-root /usr/bin/busybox --install -s /usr/bin"
         } else {
             ""
         };
-        // A package may bring its own /etc/passwd and /etc/group, which then hide the base
-        // image's: without its entry the image's user has no name and no home directory.
+        // wolfi-baselayout's /etc/passwd and /etc/group have no entry for the image's user,
+        // and nothing creates its home: without them the user has no name, HOME is `/`, and
+        // a package manager cannot create its cache.
         let script = format!(
             "mkdir -p /runtime-root/etc/apk /runtime-root/var/lib/apk \
              && cp -r /etc/apk/keys /runtime-root/etc/apk/ \
              && echo \"{WOLFI_REPOSITORY}\" > /runtime-root/etc/apk/repositories \
              && apk add --root /runtime-root --no-cache --no-scripts --initdb {}{busybox} \
-             && {{ ! [ -f /runtime-root/etc/passwd ] || grep -q '^nonroot:' /runtime-root/etc/passwd \
+             && {{ grep -q '^nonroot:' /runtime-root/etc/passwd \
              || echo '{RUN_AS_PASSWD}' >> /runtime-root/etc/passwd; }} \
-             && {{ ! [ -f /runtime-root/etc/group ] || grep -q '^nonroot:' /runtime-root/etc/group \
-             || echo '{RUN_AS_GROUP}' >> /runtime-root/etc/group; }}",
+             && {{ grep -q '^nonroot:' /runtime-root/etc/group \
+             || echo '{RUN_AS_GROUP}' >> /runtime-root/etc/group; }} \
+             && mkdir -p /runtime-root{RUN_AS_HOME} \
+             && chown {RUN_AS} /runtime-root{RUN_AS_HOME} && chmod 700 /runtime-root{RUN_AS_HOME}",
             packages.join(" ")
         );
         // Output 0 is the runtime root; the step's own root is output 1, which nothing uses
@@ -166,17 +179,16 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
             builder.layer_mount(-1, 0, "/runtime-root"),
             builder.scratch_mount("/tmp"),
         ];
-        let installed = builder.create_exec(
+        builder.create_exec(
             "Install runtime packages",
             &[(wolfi_base, 0)],
             mounts,
             shell(script, vec![PATH.into(), SOURCE_DATE_EPOCH.into()]),
-        );
-        builder.create_merge(&[(runtime_image, 0), (installed, 0)])
+        )
     };
 
     let image = if spec.runtime.copy.is_empty() {
-        runtime_base
+        runtime_root
     } else {
         // Copied by a step that mounts the same caches as the build: an artifact may live in
         // a cache directory (`target/`), which no layer of the build holds.
@@ -227,7 +239,7 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
             script.push(format!("chown {RUN_AS} {}", entered.join(" ")));
         }
         // The build's root filesystem supplies the shell and cp; /out starts as the runtime
-        // base and is the result, output 0. Outputs 1 and 2 are not used.
+        // root and is the result, output 0. Outputs 1 and 2 are not used.
         let mut mounts = vec![
             builder.layer_mount(0, 1, "/"),
             builder.layer_mount(1, 2, "/app"),
@@ -236,7 +248,7 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
         mounts.extend(cache_mounts(builder));
         builder.create_exec(
             "Copy artifacts",
-            &[built.0, built.1, (runtime_base, 0)],
+            &[built.0, built.1, (runtime_root, 0)],
             mounts,
             shell(script.join(" && "), vec![SOURCE_DATE_EPOCH.into()]),
         )

@@ -3,9 +3,14 @@ source: crates/peelbox-llb/tests/graph.rs
 expression: describe(&definition).unwrap()
 ---
 0 source docker-image://cgr.dev/chainguard/wolfi-base:latest [linux/amd64]
-1 source docker-image://cgr.dev/chainguard/glibc-dynamic:latest [linux/amd64]
-2 source local://context local.sharedkeyhint=context [linux/amd64]
-3 exec "Copy artifacts" inputs: 0:0 2:0 1:0
+1 source local://context local.sharedkeyhint=context [linux/amd64]
+2 exec "Install runtime packages" inputs: 0:0
+    args: ["sh", "-c", "mkdir -p /runtime-root/etc/apk /runtime-root/var/lib/apk && cp -r /etc/apk/keys /runtime-root/etc/apk/ && echo \"https://packages.wolfi.dev/os\" > /runtime-root/etc/apk/repositories && apk add --root /runtime-root --no-cache --no-scripts --initdb ca-certificates-bundle glibc libgcc libstdc++ wolfi-baselayout && { grep -q '^nonroot:' /runtime-root/etc/passwd || echo 'nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin' >> /runtime-root/etc/passwd; } && { grep -q '^nonroot:' /runtime-root/etc/group || echo 'nonroot:x:65532:' >> /runtime-root/etc/group; } && mkdir -p /runtime-root/home/nonroot && chown 65532:65532 /runtime-root/home/nonroot && chmod 700 /runtime-root/home/nonroot"]
+    env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "SOURCE_DATE_EPOCH=0"]
+    / <- input 0 -> output 1
+    /runtime-root <- empty -> output 0
+    /tmp <- tmpfs
+3 exec "Copy artifacts" inputs: 0:0 1:0 2:0
     args: ["sh", "-c", "mkdir -p '/out/app/' && cp -ra '/app/.' '/out/app/' && mkdir -p '/out/app' && chown -R 65532:65532 '/out/app' && chown 65532:65532 '/out/app'"]
     env: ["SOURCE_DATE_EPOCH=0"]
     / <- input 0 -> output 1
