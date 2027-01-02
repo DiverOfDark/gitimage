@@ -64,5 +64,15 @@ snapshots, and `hack/plan-smoke.sh --known-good`. It is separate from the pipeli
 depends on things outside this repository: two other projects' examples, and `:latest` base
 images and Wolfi packages that change under a fixed commit. A fixture that detection builds
 correctly belongs in `hack/plan-smoke.known-good`; the workflow then fails when it stops
-building. Run it by hand with other arguments (`--all`, `--compat`, fixture names) to look
-further.
+building.
+
+To run it by hand:
+
+- **On a pull request**, add a label: `run:compat` runs every compat snapshot against the
+  pull request, `run:fixtures` builds and runs the known-good list. To run again, remove the
+  label and add it back. Only people who can label pull requests can start it, and a pull
+  request from a fork runs on GitHub's runners.
+- **On any branch**, use Actions > fixtures > Run workflow, or
+  `gh workflow run fixtures.yml --ref <branch> -f run=compat`. `run` is `both`, `compat` or
+  `build`; `fixtures` takes other `hack/plan-smoke.sh` arguments (`--all`, `--compat`, fixture
+  names). GitHub offers this only for a workflow that is already on the default branch.

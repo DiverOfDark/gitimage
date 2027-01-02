@@ -1,19 +1,33 @@
 # Detection against more than `cargo test --workspace` can afford: the example repositories of
 # railpack and nixpacks (fetched from GitHub), and fixtures built and run for real (Docker, the
 # network, minutes each). Weekly, because base images and Wolfi packages move under `:latest`
-# whether or not this repository changes, and on demand.
+# whether or not this repository changes, and on demand:
+#
+# - a pull request, by label: `run:compat` runs the compat job, `run:fixtures` the build job
+#   with --known-good. Remove the label and add it again to run once more. This works before
+#   this file is on the default branch, which "Run workflow" does not.
+# - any branch, from Actions > fixtures > Run workflow, with the inputs below.
 name: fixtures
 on:
   schedule:
     - cron: "17 4 * * 1"
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
+      run:
+        description: "compat: detection against every compat snapshot. build: build and run fixtures."
+        type: choice
+        options: [both, compat, build]
+        default: both
       fixtures:
         description: "hack/plan-smoke.sh arguments: fixture names, --known-good, --all or --compat"
         default: "--known-good"
 
 concurrency:
-  group: fixtures-${{ github.ref }}
+  # Per label: a pull request's other labels start a run too (with every job skipped), and
+  # must not cancel this one.
+  group: fixtures-${{ github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 permissions:
@@ -25,7 +39,11 @@ env:
 jobs:
   # What detection decides for every example with a snapshot in tests/compat-snapshots.
   compat:
-    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    if: >-
+      (github.event_name == 'pull_request' && github.event.label.name == 'run:compat')
+      || (github.event_name != 'pull_request' && inputs.run != 'build')
+    # As in the pipeline: a pull request from a fork never runs on self-hosted hardware.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || vars.RUNS_ON || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: C toolchain (self-hosted runner images have none)
@@ -39,7 +57,10 @@ jobs:
 
   # `gitimage plan`, then the chart's BuildKit image, then the image must run.
   build:
-    runs-on: ${{ vars.E2E_RUNS_ON || vars.RUNS_ON || 'ubuntu-latest' }}
+    if: >-
+      (github.event_name == 'pull_request' && github.event.label.name == 'run:fixtures')
+      || (github.event_name != 'pull_request' && inputs.run != 'compat')
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || vars.E2E_RUNS_ON || vars.RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
