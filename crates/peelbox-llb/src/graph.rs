@@ -29,6 +29,10 @@ const PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 const SOURCE_DATE_EPOCH: &str = "SOURCE_DATE_EPOCH=0";
 /// The user and group an image runs as: `nonroot` in the base image, as in Chainguard's own.
 pub(crate) const RUN_AS: &str = "65532:65532";
+/// That user's home directory, which the base image provides.
+pub(crate) const RUN_AS_HOME: &str = "/home/nonroot";
+const RUN_AS_PASSWD: &str = "nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin";
+const RUN_AS_GROUP: &str = "nonroot:x:65532:";
 
 /// `s` as one word of a shell command.
 fn quote(s: &str) -> String {
@@ -142,11 +146,17 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
         } else {
             ""
         };
+        // A package may bring its own /etc/passwd and /etc/group, which then hide the base
+        // image's: without its entry the image's user has no name and no home directory.
         let script = format!(
             "mkdir -p /runtime-root/etc/apk /runtime-root/var/lib/apk \
              && cp -r /etc/apk/keys /runtime-root/etc/apk/ \
              && echo \"{WOLFI_REPOSITORY}\" > /runtime-root/etc/apk/repositories \
-             && apk add --root /runtime-root --no-cache --no-scripts --initdb {}{busybox}",
+             && apk add --root /runtime-root --no-cache --no-scripts --initdb {}{busybox} \
+             && {{ ! [ -f /runtime-root/etc/passwd ] || grep -q '^nonroot:' /runtime-root/etc/passwd \
+             || echo '{RUN_AS_PASSWD}' >> /runtime-root/etc/passwd; }} \
+             && {{ ! [ -f /runtime-root/etc/group ] || grep -q '^nonroot:' /runtime-root/etc/group \
+             || echo '{RUN_AS_GROUP}' >> /runtime-root/etc/group; }}",
             packages.join(" ")
         );
         let mounts = vec![

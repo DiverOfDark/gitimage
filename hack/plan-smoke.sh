@@ -18,6 +18,7 @@
 #   hack/plan-smoke.sh --all               # every fixture detection has a snapshot for
 #   hack/plan-smoke.sh --compat            # every fetched example with a compat snapshot
 #   KEEP=1 hack/plan-smoke.sh              # leave the registry, network and BuildKit state up
+#   ATTEST=1 hack/plan-smoke.sh            # with SBOM and provenance; each push must carry them
 #
 # Results go to target/plan-smoke/results.tsv; each service's logs are next to it.
 # Needs docker, jq and curl. Pulls base images and packages from the internet.
@@ -199,8 +200,13 @@ for name in "$@"; do
           -v "$fixture:/workspace:ro" -v "$meta:$META:ro" \
           -v "$STATE:/home/user/.local/share/buildkit" \
           --entrypoint sh "$BUILDKIT_IMAGE" -c "$WRAPPER" buildctl-daemonless.sh \
-          build --local=context=/workspace --progress=plain > "$meta/build.log" 2>&1; then
+          build --local=context=/workspace --progress=plain \
+          ${ATTEST:+--opt=attest:sbom= --opt=attest:provenance=mode=max} > "$meta/build.log" 2>&1; then
         result="FAILED: build: $(grep -E '^(error|ERROR)' "$meta/build.log" | tail -1 | cut -c1-200)"
+      elif [ -n "${ATTEST:-}" ] && ! curl -fsS -H 'Accept: application/vnd.oci.image.index.v1+json' \
+          "http://127.0.0.1:$REGISTRY_PORT/v2/${image%:*}/manifests/${image##*:}" \
+          | jq -e '[.manifests[]?.annotations["vnd.docker.reference.type"]] | index("attestation-manifest")' >/dev/null; then
+        result="FAILED: the push has no attestation manifest"
       else
         result=$(check "$meta" "127.0.0.1:$REGISTRY_PORT/$image" "$expect" "$service") || true
       fi
