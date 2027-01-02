@@ -6,7 +6,7 @@
 //! [`WolfiPackageIndex::from_apkindex`], so detection itself never touches the network.
 
 use std::collections::HashSet;
-use std::io::Read;
+use std::io::{BufRead, BufReader};
 
 use anyhow::{Context, Result};
 
@@ -30,36 +30,31 @@ pub struct WolfiPackageIndex {
 }
 
 impl WolfiPackageIndex {
-    /// Parses `APKINDEX.tar.gz` as Wolfi serves it.
+    /// Parses `APKINDEX.tar.gz` as Wolfi serves it. The index is about 50 MB of text, so it
+    /// is read as a stream and only the package names are kept.
     pub fn from_apkindex(tar_gz: &[u8]) -> Result<Self> {
         if tar_gz.is_empty() {
             anyhow::bail!("the APKINDEX archive is empty");
         }
-        let mut tar_data = Vec::new();
-        flate2::read::MultiGzDecoder::new(tar_gz)
-            .read_to_end(&mut tar_data)
-            .context("decompress APKINDEX.tar.gz")?;
-
-        let mut archive = tar::Archive::new(&tar_data[..]);
+        let mut archive = tar::Archive::new(flate2::read::MultiGzDecoder::new(tar_gz));
         for entry in archive.entries().context("read APKINDEX.tar.gz")? {
-            let mut entry = entry.context("read an APKINDEX.tar.gz entry")?;
+            let entry = entry.context("read an APKINDEX.tar.gz entry")?;
             if entry.path().context("read an entry path")?.to_str() != Some("APKINDEX") {
                 continue;
             }
-            let mut content = String::new();
-            entry
-                .read_to_string(&mut content)
-                .context("read APKINDEX: not UTF-8 text")?;
-            let index = Self::from_names(
-                content
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("P:"))
-                    .map(str::trim),
-            );
-            if index.packages.is_empty() {
+            let mut packages = HashSet::new();
+            for line in BufReader::new(entry).lines() {
+                let line = line.context("read APKINDEX: not UTF-8 text")?;
+                if let Some(name) = line.strip_prefix("P:").map(str::trim)
+                    && !name.is_empty()
+                {
+                    packages.insert(name.to_string());
+                }
+            }
+            if packages.is_empty() {
                 anyhow::bail!("APKINDEX lists no packages (no `P:<name>` lines)");
             }
-            return Ok(index);
+            return Ok(Self { packages });
         }
         anyhow::bail!("APKINDEX.tar.gz holds no APKINDEX file")
     }

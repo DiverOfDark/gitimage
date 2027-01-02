@@ -54,6 +54,9 @@ enum Command {
     Node(NodeArgs),
     /// Init container of a build Job: fetch one commit and check it out.
     Clone(gitimage_git::CloneArgs),
+    /// Init container of a build Job without a Dockerfile: detect what the checked-out
+    /// repository needs and write the build graph for BuildKit.
+    Plan(gitimage_plan::PlanArgs),
     /// Print the CRD YAML (or write it to --out).
     Crdgen {
         #[arg(long)]
@@ -247,6 +250,10 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Clone(a) => {
             let code = gitimage_git::run_clone_cli(a).await?;
+            std::process::exit(code)
+        }
+        Command::Plan(a) => {
+            let code = gitimage_plan::run_plan_cli(a).await?;
             std::process::exit(code)
         }
         Command::Crdgen { .. } | Command::Version | Command::CheckConfig { .. } => unreachable!(),

@@ -13,7 +13,7 @@ serde_json = { workspace = true }
 serde-saphyr = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
-ignore = { workspace = true }
+ignore = "0.4.35"
 regex = "1.13.2"
 toml = "1.2.3"
 roxmltree = "0.21.3"

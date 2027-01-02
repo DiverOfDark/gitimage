@@ -1,6 +1,6 @@
 # Architecture
 
-One Rust binary (`gitimage`) with subcommands `controller`, `webhook`, `node`, `clone`,
+One Rust binary (`gitimage`) with subcommands `controller`, `webhook`, `node`, `clone`, `plan`,
 `crdgen`, `check-config`, built on kube-rs, axum, gix and russh. No `git` or `ssh` binary, no
 OpenSSL.
 
@@ -13,6 +13,7 @@ OpenSSL.
 | `gitimage-webhook` | pure `mutate(pod) -> patch`, guard, axum handler |
 | `gitimage-node` | localhost-only read-only OCI server |
 | `gitimage-tls` | CA and certificates, hot-reloading TLS listeners |
+| `gitimage-plan` | `gitimage plan`: detection on a checked-out context, the LLB definition and image config for BuildKit |
 
 Builds without a Dockerfile come from peelbox, which keeps its own crate names:
 
@@ -24,8 +25,13 @@ Builds without a Dockerfile come from peelbox, which keeps its own crate names:
 | `peelbox-pipeline` | `DetectionService`: detection, then validation of its result against the index |
 | `peelbox-llb` | the BuildKit LLB graph of a distroless Wolfi image for a `UniversalBuild` |
 
-No gitimage crate uses them yet; [the plan](https://github.com/DiverOfDark/gitimage/blob/main/docs/plans/peelbox-integration.md)
-describes the wiring. `peelbox-llb/src/pb.rs` is BuildKit's `ops.proto` compiled to Rust and
+`gitimage plan` turns a checked-out repository into an LLB definition, which stock
+`buildctl build` reads from stdin with no frontend, and an image config, which travels as the
+`containerimage.config` attribute of `--output`. The controller does not run it yet;
+[the plan](https://github.com/DiverOfDark/gitimage/blob/main/docs/plans/peelbox-integration.md)
+describes the wiring. `gitimage plan --context-dir . --dry-run` prints what it would build.
+
+`peelbox-llb/src/pb.rs` is BuildKit's `ops.proto` compiled to Rust and
 checked in: `hack/gen-llb-proto.sh <buildkit tag>` regenerates it, with no `protoc`.
 
 The design documents (PRD and implementation design) record the decisions and trade-offs.

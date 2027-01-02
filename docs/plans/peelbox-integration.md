@@ -188,9 +188,16 @@ Verified on 2027-01-02:
 - peelbox's image config sets no `User`; `amd64` is hardcoded in three places; no test checks
   that an attestation exists.
 
-Assumed, not run:
+Verified in phase 2 with `hack/plan-smoke.sh` (Rust, Node and Python fixtures on
+`moby/buildkit:v0.35.2-rootless`):
 
-- Stdin passes through `buildctl-daemonless.sh`.
-- BuildKit v0.35.2 honours the image config attribute on a pushed image.
+- Stdin passes through `buildctl-daemonless.sh`, and v0.35.2 accepts the definition.
+- The image config attribute is honoured on a pushed image: entry point, working directory,
+  labels, exposed ports and `created`.
+- The three images start and answer HTTP.
+
+Still assumed, not run:
+
 - Attestation options take effect without a frontend.
 - Scanners identify Wolfi packages from the apk database.
+- The graph builds under gVisor, Kata and Sysbox.

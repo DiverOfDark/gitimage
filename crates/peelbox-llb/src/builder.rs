@@ -1,211 +1,142 @@
-use crate::pb;
-use anyhow::Result;
-use prost::Message as ProstMessage;
-use sha2::{Digest, Sha256};
+//! The LLB graph under construction: ops, their digests and their display names.
+
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use tracing::{debug, info};
+use std::str::FromStr;
 
-pub struct LLBBuilder {
-    pub(crate) context_name: String,
-    pub(crate) context_path: Option<PathBuf>,
-    pub(crate) project_name: Option<String>,
-    pub(crate) session_id: Option<String>,
-    pub(crate) cache_namespace: Option<String>,
+use anyhow::Result;
+use prost::Message as _;
+use sha2::{Digest, Sha256};
 
-    pub(crate) ops: Vec<pb::Op>,
-    pub(crate) digests: Vec<String>,
+use crate::pb;
+
+/// BuildKit shows this description of an op instead of its command line.
+const CUSTOM_NAME: &str = "llb.customname";
+
+/// The platform an image is built for, written `linux/amd64` or `linux/arm/v7`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Platform {
+    pub os: String,
+    pub architecture: String,
+    pub variant: String,
+}
+
+impl FromStr for Platform {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let mut parts = s.split('/');
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(os), Some(arch), variant, None) if !os.is_empty() && !arch.is_empty() => {
+                Ok(Self {
+                    os: os.into(),
+                    architecture: arch.into(),
+                    variant: variant.unwrap_or_default().into(),
+                })
+            }
+            _ => anyhow::bail!("platform {s:?} is not <os>/<architecture>[/<variant>]"),
+        }
+    }
+}
+
+impl std::fmt::Display for Platform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.os, self.architecture)?;
+        if !self.variant.is_empty() {
+            write!(f, "/{}", self.variant)?;
+        }
+        Ok(())
+    }
+}
+
+/// Ops are referred to by their position in the graph; an edge is `(op, output of that op)`.
+pub(crate) struct LLBBuilder {
+    context_name: String,
+    platform: Platform,
+    cache_namespace: String,
+    ops: Vec<pb::Op>,
+    digests: Vec<String>,
+    names: BTreeMap<String, String>,
 }
 
 impl LLBBuilder {
-    pub fn new(context_name: impl Into<String>) -> Self {
+    pub(crate) fn new(context_name: &str, platform: &Platform, cache_namespace: &str) -> Self {
         Self {
             context_name: context_name.into(),
-            context_path: None,
-            project_name: None,
-            session_id: None,
-            cache_namespace: None,
+            platform: platform.clone(),
+            cache_namespace: cache_namespace.into(),
             ops: Vec::new(),
             digests: Vec::new(),
+            names: BTreeMap::new(),
         }
     }
 
-    pub fn with_context_path(mut self, context_path: PathBuf) -> Self {
-        self.context_path = Some(context_path);
-        self
-    }
-
-    pub fn with_project_name(mut self, project_name: String) -> Self {
-        self.project_name = Some(project_name);
-        self
-    }
-
-    pub fn with_session_id(mut self, session_id: String) -> Self {
-        self.session_id = Some(session_id);
-        self
-    }
-
-    pub fn with_cache_namespace(mut self, ns: String) -> Self {
-        self.cache_namespace = Some(ns);
-        self
-    }
-
-    pub(crate) fn add_op(&mut self, mut op: pb::Op) -> i64 {
+    fn add_op(&mut self, mut op: pb::Op) -> i64 {
         let index = self.ops.len() as i64;
-
-        if op.platform.is_none() {
-            op.platform = Some(pb::Platform {
-                architecture: "amd64".to_string(),
-                os: "linux".to_string(),
-                variant: String::new(),
-                os_version: String::new(),
-                os_features: vec![],
-            });
-        }
-
-        let mut buf = Vec::new();
-        ProstMessage::encode(&op, &mut buf).expect("Failed to encode op");
-        let digest = format!("sha256:{}", hex::encode(Sha256::digest(&buf)));
-
+        op.platform = Some(pb::Platform {
+            architecture: self.platform.architecture.clone(),
+            os: self.platform.os.clone(),
+            variant: self.platform.variant.clone(),
+            ..Default::default()
+        });
+        self.digests.push(digest(&op.encode_to_vec()));
         self.ops.push(op);
-        self.digests.push(digest);
-
         index
     }
 
-    pub fn get_cache_id(&self, cache_path: &str) -> String {
-        let project_name = self.project_name.as_deref().unwrap_or_else(|| {
-            // Generate a stable random UUID for this instance if no project name provided
-            // This prevents cache sharing between unnamed projects
-            static DEFAULT_PROJECT_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            static WARN_LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-
-            (DEFAULT_PROJECT_ID.get_or_init(|| {
-                let new_id = uuid::Uuid::new_v4().to_string();
-                // Log warning only once when ID is first initialized
-                WARN_LOGGED.get_or_init(|| {
-                    tracing::warn!(
-                        "No project name provided, using transient cache ID: {}",
-                        new_id
-                    );
-                });
-                new_id
-            })) as _
-        });
-        let normalized = cache_path.trim_start_matches("/app/").replace('/', "-");
-        if let Some(ns) = &self.cache_namespace {
-            let prefix = &ns[..ns.len().min(12)];
-            format!("{}-{}-{}", project_name, prefix, normalized)
-        } else {
-            format!("{}-{}", project_name, normalized)
-        }
-    }
-
-    pub(crate) fn load_gitignore_patterns(&self) -> Vec<String> {
-        let context_root = self
-            .context_path
-            .as_deref()
-            .unwrap_or_else(|| Path::new("."));
-        load_exclude_patterns(context_root)
-    }
-
-    pub(crate) fn create_merge(&mut self, inputs: Vec<(i64, i64)>) -> i64 {
-        let op_inputs: Vec<pb::Input> = inputs
+    fn inputs(&self, edges: &[(i64, i64)]) -> Vec<pb::Input> {
+        edges
             .iter()
-            .map(|&(input_idx, output_idx)| pb::Input {
-                digest: self.digests[input_idx as usize].clone(),
-                index: output_idx,
+            .map(|&(op, output)| pb::Input {
+                digest: self.digests[op as usize].clone(),
+                index: output,
             })
-            .collect();
-
-        let merge_inputs = inputs
-            .iter()
-            .enumerate()
-            .map(|(i, _)| pb::MergeInput { input: i as i64 })
-            .collect();
-
-        let op = pb::Op {
-            inputs: op_inputs,
-            op: Some(pb::op::Op::Merge(pb::MergeOp {
-                inputs: merge_inputs,
-            })),
-            platform: None,
-            constraints: None,
-        };
-
-        self.add_op(op)
+            .collect()
     }
 
     pub(crate) fn create_image_source(&mut self, image_ref: &str) -> i64 {
-        let op = pb::Op {
-            inputs: vec![],
+        self.add_op(pb::Op {
             op: Some(pb::op::Op::Source(pb::SourceOp {
-                identifier: format!("docker-image://{}", image_ref),
+                identifier: format!("docker-image://{image_ref}"),
                 attrs: BTreeMap::new(),
             })),
-            platform: None,
-            constraints: None,
-        };
-        self.add_op(op)
+            ..Default::default()
+        })
     }
 
-    pub(crate) fn create_output_reference(&mut self, input_idx: i64) -> i64 {
-        let op = pb::Op {
-            inputs: vec![pb::Input {
-                digest: self.digests[input_idx as usize].clone(),
-                index: 0,
-            }],
-            op: None,
-            platform: None,
-            constraints: None,
-        };
-        self.add_op(op)
-    }
-
-    pub(crate) fn create_local_source(&mut self, exclude_patterns: &[String]) -> i64 {
-        let mut attrs = BTreeMap::new();
-
-        if !exclude_patterns.is_empty() {
-            attrs.insert("exclude-patterns".to_string(), exclude_patterns.join(","));
-        }
-
-        if let Some(path) = &self.context_path
-            && let Ok(hash) = self.calculate_context_hash(path, exclude_patterns)
-        {
-            info!("local.unique context hash: {}", hash);
-            attrs.insert("local.unique".to_string(), hash);
-        }
-
-        let op = pb::Op {
-            inputs: vec![],
+    /// The build context, sent by whoever runs the build (`buildctl --local <name>=<dir>`).
+    pub(crate) fn create_local_source(&mut self) -> i64 {
+        // With persistent BuildKit state, the next build reuses this copy and only the
+        // changed files are sent again.
+        let attrs = BTreeMap::from([("local.sharedkeyhint".into(), self.context_name.clone())]);
+        self.add_op(pb::Op {
             op: Some(pb::op::Op::Source(pb::SourceOp {
                 identifier: format!("local://{}", self.context_name),
                 attrs,
             })),
-            platform: None,
-            constraints: None,
-        };
-        self.add_op(op)
+            ..Default::default()
+        })
+    }
+
+    pub(crate) fn create_merge(&mut self, edges: &[(i64, i64)]) -> i64 {
+        let inputs = (0..edges.len())
+            .map(|i| pb::MergeInput { input: i as i64 })
+            .collect();
+        self.add_op(pb::Op {
+            inputs: self.inputs(edges),
+            op: Some(pb::op::Op::Merge(pb::MergeOp { inputs })),
+            ..Default::default()
+        })
     }
 
     pub(crate) fn create_exec(
         &mut self,
-        inputs: Vec<(i64, i64)>,
+        name: &str,
+        edges: &[(i64, i64)],
         mounts: Vec<pb::Mount>,
         meta: pb::Meta,
-        _name: Option<String>,
     ) -> i64 {
-        let op_inputs: Vec<pb::Input> = inputs
-            .iter()
-            .map(|&(input_idx, output_idx)| pb::Input {
-                digest: self.digests[input_idx as usize].clone(),
-                index: output_idx,
-            })
-            .collect();
-
-        let op = pb::Op {
-            inputs: op_inputs,
+        let index = self.add_op(pb::Op {
+            inputs: self.inputs(edges),
             op: Some(pb::op::Op::Exec(pb::ExecOp {
                 meta: Some(meta),
                 mounts,
@@ -213,69 +144,59 @@ impl LLBBuilder {
                 security: pb::SecurityMode::Sandbox as i32,
                 ..Default::default()
             })),
-            platform: None,
-            constraints: None,
-        };
-
-        self.add_op(op)
+            ..Default::default()
+        });
+        self.names
+            .insert(self.digests[index as usize].clone(), name.into());
+        index
     }
 
-    /// Create a cache mount for the given `dest` directory.
+    /// The op a definition ends with: it names the result and does nothing itself.
+    pub(crate) fn create_output_reference(&mut self, edge: (i64, i64)) -> i64 {
+        self.add_op(pb::Op {
+            inputs: self.inputs(&[edge]),
+            ..Default::default()
+        })
+    }
+
+    /// A cache directory that outlives the build, keyed by namespace and path.
     ///
-    /// The cache sharing mode is set to `Shared` (not `Private` or `Locked`)
-    /// because BuildKit may schedule multiple exec operations concurrently
-    /// within the same solve request. `Shared` allows all concurrent
-    /// operations to read and write to the same cache directory without
-    /// blocking. This is the correct choice for package-manager caches
-    /// (e.g. cargo registry, pip cache, npm cache) where concurrent access
-    /// is safe, and using `Locked` would serialize builds unnecessarily.
+    /// `Shared`: BuildKit may run several of a build's steps at once, and package-manager
+    /// caches (cargo registry, pip, npm) tolerate concurrent writers.
     pub(crate) fn cache_mount(&self, dest: &str, cache_path: &str) -> pb::Mount {
+        let path = cache_path.trim_start_matches("/app/").replace('/', "-");
         pb::Mount {
             input: -1,
-            selector: String::new(),
-            dest: dest.to_string(),
+            dest: dest.into(),
             output: -1,
-            readonly: false,
             mount_type: pb::MountType::Cache as i32,
-            tmpfs_opt: None,
             cache_opt: Some(pb::CacheOpt {
-                id: self.get_cache_id(cache_path),
+                id: format!("{}/{path}", self.cache_namespace),
                 sharing: pb::CacheSharingOpt::Shared as i32,
             }),
-            secret_opt: None,
-            ssh_opt: None,
             ..Default::default()
         }
     }
 
-    pub(crate) fn layer_mount(&self, input_idx: i64, output_idx: i64, dest: &str) -> pb::Mount {
+    /// Mounts input `input` (`-1`: an empty directory) writable; what the step leaves there
+    /// is its output `output`.
+    pub(crate) fn layer_mount(&self, input: i64, output: i64, dest: &str) -> pb::Mount {
         pb::Mount {
-            input: input_idx,
-            selector: String::new(),
-            dest: dest.to_string(),
-            output: output_idx,
-            readonly: false,
+            input,
+            dest: dest.into(),
+            output,
             mount_type: pb::MountType::Bind as i32,
-            tmpfs_opt: None,
-            cache_opt: None,
-            secret_opt: None,
-            ssh_opt: None,
             ..Default::default()
         }
     }
 
-    pub(crate) fn readonly_mount(&self, input_idx: i64, dest: &str) -> pb::Mount {
+    pub(crate) fn readonly_mount(&self, input: i64, dest: &str) -> pb::Mount {
         pb::Mount {
-            input: input_idx,
-            selector: String::new(),
-            dest: dest.to_string(),
+            input,
+            dest: dest.into(),
             output: -1,
             readonly: true,
             mount_type: pb::MountType::Bind as i32,
-            tmpfs_opt: None,
-            cache_opt: None,
-            secret_opt: None,
-            ssh_opt: None,
             ..Default::default()
         }
     }
@@ -283,298 +204,152 @@ impl LLBBuilder {
     pub(crate) fn scratch_mount(&self, dest: &str) -> pb::Mount {
         pb::Mount {
             input: -1,
-            selector: String::new(),
-            dest: dest.to_string(),
+            dest: dest.into(),
             output: -1,
-            readonly: false,
             mount_type: pb::MountType::Tmpfs as i32,
             tmpfs_opt: Some(pb::TmpfsOpt { size: 0 }),
-            cache_opt: None,
-            secret_opt: None,
-            ssh_opt: None,
             ..Default::default()
         }
     }
 
-    pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        self.log_graph_structure();
-
-        let mut def_bytes = Vec::new();
-        for op in &self.ops {
-            let mut op_bytes = Vec::new();
-            ProstMessage::encode(op, &mut op_bytes)?;
-            def_bytes.push(op_bytes);
-        }
-
-        let definition = pb::Definition {
-            def: def_bytes,
-            metadata: BTreeMap::new(),
+    /// The marshalled `pb.Definition`, as `buildctl build` reads it from stdin.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        let metadata = self
+            .names
+            .iter()
+            .map(|(digest, name)| {
+                let metadata = pb::OpMetadata {
+                    description: BTreeMap::from([(CUSTOM_NAME.into(), name.clone())]),
+                    ..Default::default()
+                };
+                (digest.clone(), metadata)
+            })
+            .collect();
+        pb::Definition {
+            def: self.ops.iter().map(|op| op.encode_to_vec()).collect(),
+            metadata,
             source: None,
-        };
-
-        let mut buf = Vec::new();
-        ProstMessage::encode(&definition, &mut buf)?;
-
-        Ok(buf)
-    }
-
-    fn log_graph_structure(&self) {
-        let mut output = String::from("\n=== LLB Graph Structure ===\n\n");
-        for (idx, op) in self.ops.iter().enumerate() {
-            output.push_str(&format!(
-                "{} ({}) -> ",
-                idx,
-                self.digests.get(idx).unwrap_or(&"".to_string())
-            ));
-
-            match &op.op {
-                Some(pb::op::Op::Source(source)) => {
-                    if source.identifier.starts_with("docker-image://") {
-                        let image = source
-                            .identifier
-                            .strip_prefix("docker-image://")
-                            .unwrap_or(&source.identifier);
-                        output.push_str(&format!("FROM {}\n", image));
-                    } else if source.identifier.starts_with("local://") {
-                        let local = source
-                            .identifier
-                            .strip_prefix("local://")
-                            .unwrap_or(&source.identifier);
-                        output.push_str(&format!("FROM local://{}\n", local));
-                    } else {
-                        output.push_str(&format!("SOURCE {}\n", source.identifier));
-                    }
-                }
-                Some(pb::op::Op::Exec(exec)) => {
-                    if let Some(meta) = &exec.meta {
-                        let args = meta.args.join(" ");
-                        output.push_str(&format!("EXEC {}\n", args));
-                    } else {
-                        output.push_str("EXEC\n");
-                    }
-
-                    for mount in &exec.mounts {
-                        let output_type = if mount.output >= 0 {
-                            mount.output.to_string()
-                        } else {
-                            "-1".to_string()
-                        };
-
-                        output.push_str(&format!(
-                            "          {} ({}) -> {} -> {}\n",
-                            mount.input,
-                            pb::MountType::try_from(mount.mount_type)
-                                .unwrap()
-                                .as_str_name(),
-                            mount.dest,
-                            output_type
-                        ));
-                    }
-                }
-                Some(pb::op::Op::Merge(merge)) => {
-                    let inputs: Vec<String> =
-                        merge.inputs.iter().map(|m| m.input.to_string()).collect();
-                    output.push_str(&format!("MERGE ({})\n", inputs.join(", ")));
-                }
-                None => {
-                    output.push_str("NONE\n");
-                }
-                _ => {
-                    output.push_str("OTHER\n");
-                }
-            }
-
-            for (i, input) in op.inputs.iter().enumerate() {
-                output.push_str(&format!(
-                    "          input[{}]: digest={}, index={}\n",
-                    i, input.digest, input.index
-                ));
-            }
         }
-
-        output.push_str("\n=== End of Graph ===\n");
-        info!("{}", output);
-    }
-
-    fn calculate_context_hash(&self, path: &Path, exclude_patterns: &[String]) -> Result<String> {
-        calculate_context_hash(path, exclude_patterns)
+        .encode_to_vec()
     }
 }
 
-/// Calculate a stable content hash for the build context directory.
-/// Uses the same exclude-pattern logic as `FileSync::scan_files` so the hash
-/// covers exactly the files that BuildKit will receive via DiffCopy.
-///
-/// Only regular files contribute to the hash (directories are excluded to
-/// avoid mtime-induced drift). The hash is purely content-based: path +
-/// file size + file contents — no timestamps.
-pub fn calculate_context_hash(path: &Path, exclude_patterns: &[String]) -> Result<String> {
-    let mut hasher = Sha256::new();
-
-    let mut overrides = ignore::overrides::OverrideBuilder::new(path);
-    for pattern in exclude_patterns {
-        let negated = format!("!{}", pattern);
-        if let Err(e) = overrides.add(&negated) {
-            tracing::warn!("Failed to add exclude pattern '{}': {}", pattern, e);
-        }
-    }
-    let overrides = overrides.build().unwrap_or_else(|_| {
-        ignore::overrides::OverrideBuilder::new(path)
-            .build()
-            .unwrap()
-    });
-
-    let mut entries: Vec<_> = ignore::WalkBuilder::new(path)
-        .hidden(false)
-        .git_ignore(true)
-        .git_global(false)
-        .git_exclude(false)
-        .overrides(overrides)
-        .filter_entry(|e| !e.path().to_string_lossy().contains("/.git/"))
-        .build()
-        .filter_map(|e| match e {
-            Ok(entry) => {
-                // Skip root directory and all directories — only hash regular files
-                if entry.path() == path {
-                    return None;
-                }
-                let is_file = entry.file_type().map(|ft| ft.is_file()).unwrap_or(false);
-                if is_file { Some(entry) } else { None }
-            }
-            Err(err) => {
-                tracing::warn!("Failed to read context directory entry: {}", err);
-                None
-            }
-        })
-        .collect();
-
-    entries.sort_by(|a, b| a.path().cmp(b.path()));
-
-    for entry in entries {
-        let entry_path = entry.path();
-        let rel_path = entry_path.strip_prefix(path).unwrap_or(entry_path);
-        hasher.update(rel_path.to_string_lossy().as_bytes());
-
-        match entry.metadata() {
-            Ok(metadata) => {
-                hasher.update(metadata.len().to_le_bytes());
-
-                if let Ok(content) = fs::read(entry_path) {
-                    hasher.update(&content);
-                } else {
-                    tracing::warn!("Failed to read file content for hashing: {:?}", entry_path);
-                }
-            }
-            Err(e) => {
-                tracing::warn!("Failed to read metadata for {:?}: {}", entry_path, e);
-            }
-        }
-    }
-
-    Ok(hex::encode(hasher.finalize()))
+fn digest(bytes: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }
 
-/// Build the list of exclude patterns for the build context.
-/// Reads `.gitignore` from `context_root` and appends hard-coded patterns
-/// for files that should never be part of a build context.
-pub fn load_exclude_patterns(context_root: &Path) -> Vec<String> {
-    let gitignore_path = context_root.join(".gitignore");
+/// A definition as text, one op per line with its inputs as op numbers: for `--dry-run` and
+/// for tests.
+pub fn describe(definition: &[u8]) -> Result<String> {
+    let definition = pb::Definition::decode(definition)?;
+    let ops = definition
+        .def
+        .iter()
+        .map(|bytes| Ok((digest(bytes), pb::Op::decode(&bytes[..])?)))
+        .collect::<Result<Vec<_>>>()?;
+    let number = |wanted: &str| {
+        ops.iter()
+            .position(|(digest, _)| digest == wanted)
+            .map_or("?".to_string(), |i| i.to_string())
+    };
 
-    let mut patterns = Vec::new();
-
-    if gitignore_path.exists()
-        && let Ok(content) = fs::read_to_string(&gitignore_path)
-    {
-        for line in content.lines() {
-            let line = line.trim();
-            if !line.is_empty() && !line.starts_with('#') {
-                patterns.push(line.to_string());
+    let mut out = String::new();
+    for (i, (digest, op)) in ops.iter().enumerate() {
+        let inputs = op
+            .inputs
+            .iter()
+            .map(|input| format!("{}:{}", number(&input.digest), input.index))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let platform = op
+            .platform
+            .as_ref()
+            .map(|p| format!("{}/{}", p.os, p.architecture))
+            .unwrap_or_default();
+        match &op.op {
+            Some(pb::op::Op::Source(source)) => {
+                out.push_str(&format!("{i} source {}", source.identifier));
+                for (key, value) in &source.attrs {
+                    out.push_str(&format!(" {key}={value}"));
+                }
+                out.push_str(&format!(" [{platform}]\n"));
             }
+            Some(pb::op::Op::Merge(_)) => out.push_str(&format!("{i} merge {inputs}\n")),
+            Some(pb::op::Op::Exec(exec)) => {
+                let name = definition
+                    .metadata
+                    .get(digest)
+                    .and_then(|m| m.description.get(CUSTOM_NAME))
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                out.push_str(&format!("{i} exec {name:?} inputs: {inputs}\n"));
+                if let Some(meta) = &exec.meta {
+                    out.push_str(&format!("    args: {:?}\n", meta.args));
+                    if !meta.env.is_empty() {
+                        out.push_str(&format!("    env: {:?}\n", meta.env));
+                    }
+                }
+                for mount in &exec.mounts {
+                    out.push_str(&format!("    {}\n", describe_mount(mount)));
+                }
+            }
+            Some(_) => out.push_str(&format!("{i} other {inputs}\n")),
+            None => out.push_str(&format!("{i} result {inputs}\n")),
         }
-        debug!("Loaded {} patterns from .gitignore", patterns.len());
     }
+    Ok(out)
+}
 
-    patterns.extend(vec![
-        ".git/".to_string(),
-        ".gitignore".to_string(),
-        "LICENSE".to_string(),
-        ".vscode/".to_string(),
-        ".idea/".to_string(),
-        ".buildkit-cache/".to_string(),
-        "*.tar".to_string(),
-    ]);
-
-    patterns.sort();
-
-    patterns
+fn describe_mount(mount: &pb::Mount) -> String {
+    let source = match pb::MountType::try_from(mount.mount_type) {
+        Ok(pb::MountType::Cache) => {
+            let id = mount.cache_opt.as_ref().map_or("", |c| c.id.as_str());
+            format!("cache {id}")
+        }
+        Ok(pb::MountType::Tmpfs) => "tmpfs".into(),
+        _ if mount.input < 0 => "empty".into(),
+        _ => format!("input {}", mount.input),
+    };
+    let mut line = format!("{} <- {source}", mount.dest);
+    if mount.readonly {
+        line.push_str(" (read-only)");
+    }
+    if mount.output >= 0 {
+        line.push_str(&format!(" -> output {}", mount.output));
+    }
+    line
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use tempfile::TempDir;
 
     #[test]
-    fn test_context_hash_stable_when_excluded_files_change() {
-        let temp_dir = TempDir::new().unwrap();
-        fs::write(temp_dir.path().join("main.rs"), b"fn main() {}").unwrap();
-        fs::write(temp_dir.path().join("README.md"), b"# v1").unwrap();
-
-        let builder = LLBBuilder::new("context").with_context_path(temp_dir.path().to_path_buf());
-        let exclude = vec!["*.md".to_string()];
-
-        let hash1 = builder
-            .calculate_context_hash(temp_dir.path(), &exclude)
-            .unwrap();
-
-        // Change excluded file — hash should NOT change
-        fs::write(
-            temp_dir.path().join("README.md"),
-            b"# v2 completely different",
-        )
-        .unwrap();
-        let hash2 = builder
-            .calculate_context_hash(temp_dir.path(), &exclude)
-            .unwrap();
-
+    fn platform_parses_and_prints() {
+        let amd64: Platform = "linux/amd64".parse().unwrap();
         assert_eq!(
-            hash1, hash2,
-            "Hash must be stable when only excluded files change"
+            (amd64.os.as_str(), amd64.architecture.as_str()),
+            ("linux", "amd64")
         );
+        assert_eq!(amd64.to_string(), "linux/amd64");
+        assert_eq!(
+            "linux/arm/v7".parse::<Platform>().unwrap().to_string(),
+            "linux/arm/v7"
+        );
+        for bad in ["", "linux", "linux/", "/amd64", "linux/arm/v7/x"] {
+            assert!(bad.parse::<Platform>().is_err(), "{bad:?}");
+        }
     }
 
     #[test]
-    fn test_context_hash_changes_when_included_files_change() {
-        let temp_dir = TempDir::new().unwrap();
-        fs::write(temp_dir.path().join("main.rs"), b"fn main() {}").unwrap();
-
-        let builder = LLBBuilder::new("context").with_context_path(temp_dir.path().to_path_buf());
-        let exclude = vec!["*.md".to_string()];
-
-        let hash1 = builder
-            .calculate_context_hash(temp_dir.path(), &exclude)
-            .unwrap();
-
-        // Change included file — hash MUST change
-        fs::write(
-            temp_dir.path().join("main.rs"),
-            b"fn main() { println!(\"hi\"); }",
-        )
-        .unwrap();
-        let hash2 = builder
-            .calculate_context_hash(temp_dir.path(), &exclude)
-            .unwrap();
-
-        assert_ne!(hash1, hash2, "Hash must change when included files change");
-    }
-
-    #[test]
-    fn test_load_exclude_patterns_includes_hardcoded() {
-        let temp_dir = TempDir::new().unwrap();
-        let patterns = load_exclude_patterns(temp_dir.path());
-        assert!(patterns.contains(&".vscode/".to_string()));
-        assert!(patterns.contains(&".idea/".to_string()));
-        assert!(patterns.contains(&"*.tar".to_string()));
+    fn cache_ids_are_namespaced() {
+        let builder = LLBBuilder::new("context", &"linux/amd64".parse().unwrap(), "team-a/myapp");
+        let id = |path| builder.cache_mount("/x", path).cache_opt.unwrap().id;
+        assert_eq!(id("target"), "team-a/myapp/target");
+        assert_eq!(
+            id("/app/node_modules/.cache"),
+            "team-a/myapp/node_modules-.cache"
+        );
+        assert_eq!(id("/root/.npm"), "team-a/myapp/-root-.npm");
     }
 }
