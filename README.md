@@ -126,7 +126,9 @@ The e2e environment uses its own kubeconfig (`hack/.kubeconfig`); it never touch
 | `crates/gitimage-webhook` | admission: scheduling gates, digest injection, cross-tenant guard |
 | `crates/gitimage-node` | read-only OCI server for s3 mode |
 | `crates/gitimage-tls` | self-managed CA, serving certs, hot-reloading listeners |
-| `crates/gitimage` | the binary: `controller`, `webhook`, `node`, `clone`, `crdgen`, `check-config` |
+| `crates/gitimage-plan` | `gitimage plan`: detection and the build graph for `builder: detect` |
+| `crates/peelbox-*` | detection of a repository's stack and the BuildKit LLB of a distroless Wolfi image |
+| `crates/gitimage` | the binary: `controller`, `webhook`, `node`, `clone`, `plan`, `crdgen`, `check-config` |
 
 ## Known limitations
 

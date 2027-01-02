@@ -8,6 +8,7 @@
 # User guide
 
 - [The GitImage resource](guide/gitimage.md)
+- [Builds without a Dockerfile](guide/detect.md)
 - [Running workloads](guide/workloads.md)
 - [Credentials, build secrets and args](guide/secrets.md)
 - [Push hooks](guide/hooks.md)

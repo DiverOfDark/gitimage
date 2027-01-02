@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use gitimage_api::config::{CacheMode, Config, IsolationMode};
-use gitimage_api::{CaBundleObject, GitImage, Resources, keys};
+use gitimage_api::{Builder, CaBundleObject, GitImage, Resources, keys};
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     AppArmorProfile, Capabilities, ConfigMap, ConfigMapVolumeSource, Container,
@@ -155,63 +155,66 @@ fn env_name_for_arg(arg: &str) -> String {
     format!("GITIMAGE_ARG_{cleaned}")
 }
 
-/// The `buildctl` arguments. Built from typed settings only, never from tenant free text.
-pub fn buildctl_args(gi: &GitImage, cfg: &Config, p: &BuildParams) -> (Vec<String>, Vec<EnvVar>) {
+/// `--output` for the image a build pushes: `<push host>/<namespace>/<gitimage>:<sha>`.
+fn image_output(gi: &GitImage, cfg: &Config, p: &BuildParams) -> String {
     let ns = gi.metadata.namespace.clone().unwrap_or_default();
     let name = gi.metadata.name.clone().unwrap_or_default();
     let push = cfg.push_endpoint.authority();
-    let ctx_dir = context_dir(&gi.spec.build.context);
-    let mut args = vec![
-        "build".to_string(),
-        "--frontend=dockerfile.v0".into(),
-        format!("--local=context={ctx_dir}"),
-        format!("--local=dockerfile={ctx_dir}"),
-        format!("--opt=filename={}", k8s_literal(&gi.spec.build.dockerfile)),
-        format!(
-            "--output=type=image,name={push}/{ns}/{name}:{},push=true,oci-mediatypes=true",
-            p.sha
-        ),
-        "--progress=rawjson".into(),
-    ];
-    if !cfg.build.platforms.is_empty() {
-        args.push(format!("--opt=platform={}", cfg.build.platforms.join(",")));
-    }
-    let cache_ref = format!("{push}/{ns}/{name}:buildcache");
+    format!(
+        "type=image,name={push}/{ns}/{name}:{},push=true,oci-mediatypes=true",
+        p.sha
+    )
+}
+
+/// `--import-cache` and `--export-cache`: the registry cache next to the image.
+fn cache_args(gi: &GitImage, cfg: &Config) -> Vec<String> {
+    let ns = gi.metadata.namespace.clone().unwrap_or_default();
+    let name = gi.metadata.name.clone().unwrap_or_default();
+    let cache_ref = format!("{}/{ns}/{name}:buildcache", cfg.push_endpoint.authority());
     match cfg.build.cache {
-        CacheMode::Off => {}
+        CacheMode::Off => vec![],
         mode => {
             let m = if mode == CacheMode::Max { "max" } else { "min" };
-            args.push(format!("--import-cache=type=registry,ref={cache_ref}"));
-            args.push(format!(
-                "--export-cache=type=registry,ref={cache_ref},mode={m},oci-mediatypes=true,image-manifest=true"
-            ));
+            vec![
+                format!("--import-cache=type=registry,ref={cache_ref}"),
+                format!(
+                    "--export-cache=type=registry,ref={cache_ref},mode={m},oci-mediatypes=true,image-manifest=true"
+                ),
+            ]
         }
     }
-    args.push(format!(
-        "--opt=label:org.opencontainers.image.revision={}",
-        p.sha
-    ));
-    args.push(format!(
-        "--opt=label:org.opencontainers.image.source={}",
-        k8s_literal(&public_source_url(&gi.spec.url))
-    ));
+}
+
+/// The labels of every built image: the revision, the source, then `build.labels`. Values are
+/// escaped for a container argument.
+fn image_labels(gi: &GitImage, cfg: &Config, p: &BuildParams) -> Vec<(String, String)> {
+    let mut labels = vec![
+        (
+            "org.opencontainers.image.revision".to_string(),
+            p.sha.clone(),
+        ),
+        (
+            "org.opencontainers.image.source".to_string(),
+            k8s_literal(&public_source_url(&gi.spec.url)),
+        ),
+    ];
     for (k, v) in &cfg.build.labels {
-        args.push(format!("--opt=label:{}={}", k8s_literal(k), k8s_literal(v)));
+        labels.push((k8s_literal(k), k8s_literal(v)));
     }
-    for (k, v) in &cfg.build.extra_opts {
-        args.push(format!("--opt={}={}", k8s_literal(k), k8s_literal(v)));
-    }
+    labels
+}
+
+/// The tenant's `spec.build.args` as `(name, value)`, escaped for a container argument. A
+/// value from a Secret is `$(VAR)`, which Kubernetes expands from the returned environment.
+fn tenant_args(gi: &GitImage) -> (Vec<(String, String)>, Vec<EnvVar>) {
+    let mut args = Vec::new();
     let mut env = Vec::new();
     for (k, arg) in &gi.spec.build.args {
         if let Some(v) = &arg.value {
-            args.push(format!(
-                "--opt=build-arg:{}={}",
-                k8s_literal(k),
-                k8s_literal(v)
-            ));
+            args.push((k8s_literal(k), k8s_literal(v)));
         } else if let Some(src) = &arg.value_from {
             let var = env_name_for_arg(k);
-            args.push(format!("--opt=build-arg:{}=$({var})", k8s_literal(k)));
+            args.push((k8s_literal(k), format!("$({var})")));
             env.push(EnvVar {
                 name: var,
                 value_from: Some(EnvVarSource {
@@ -226,6 +229,35 @@ pub fn buildctl_args(gi: &GitImage, cfg: &Config, p: &BuildParams) -> (Vec<Strin
             });
         }
     }
+    (args, env)
+}
+
+/// The `buildctl` arguments. Built from typed settings only, never from tenant free text.
+pub fn buildctl_args(gi: &GitImage, cfg: &Config, p: &BuildParams) -> (Vec<String>, Vec<EnvVar>) {
+    let ctx_dir = context_dir(&gi.spec.build.context);
+    let mut args = vec![
+        "build".to_string(),
+        "--frontend=dockerfile.v0".into(),
+        format!("--local=context={ctx_dir}"),
+        format!("--local=dockerfile={ctx_dir}"),
+        format!("--opt=filename={}", k8s_literal(&gi.spec.build.dockerfile)),
+        format!("--output={}", image_output(gi, cfg, p)),
+        "--progress=rawjson".into(),
+    ];
+    if !cfg.build.platforms.is_empty() {
+        args.push(format!("--opt=platform={}", cfg.build.platforms.join(",")));
+    }
+    args.extend(cache_args(gi, cfg));
+    for (k, v) in image_labels(gi, cfg, p) {
+        args.push(format!("--opt=label:{k}={v}"));
+    }
+    for (k, v) in &cfg.build.extra_opts {
+        args.push(format!("--opt={}={}", k8s_literal(k), k8s_literal(v)));
+    }
+    let (tenant, env) = tenant_args(gi);
+    for (k, v) in tenant {
+        args.push(format!("--opt=build-arg:{k}={v}"));
+    }
     // After the tenant's args, so they cannot be overridden. GITIMAGE_COMMIT_TIME is only
     // known after the clone: `commit_time_wrapper` appends it at run time.
     args.push(format!("--opt=build-arg:{}={}", keys::ARG_REVISION, p.sha));
@@ -238,6 +270,116 @@ pub fn buildctl_args(gi: &GitImage, cfg: &Config, p: &BuildParams) -> (Vec<Strin
         args.push(format!("--secret=id={id},src={SECRETS_DIR}/{id}"));
     }
     (args, env)
+}
+
+/// Why this GitImage cannot be built as its `spec.build.builder` asks, if it cannot.
+pub fn check_builder(gi: &GitImage, cfg: &Config) -> Result<(), String> {
+    let build = &gi.spec.build;
+    match build.builder {
+        Builder::Dockerfile if build.detect.is_some() => {
+            Err("spec.build.detect is set, but spec.build.builder is dockerfile".into())
+        }
+        Builder::Dockerfile => Ok(()),
+        Builder::Detect if !build.secrets.is_empty() => {
+            Err("spec.build.secrets is not supported with builder: detect yet".into())
+        }
+        Builder::Detect if cfg.build.platforms.len() > 1 => Err(format!(
+            "builder: detect builds for one platform, and build.platforms lists {}",
+            cfg.build.platforms.len()
+        )),
+        Builder::Detect => Ok(()),
+    }
+}
+
+/// The `gitimage plan` arguments (`builder: detect`): what to detect and the settings that a
+/// Dockerfile build passes to `buildctl` as frontend options. The tenant's build args become
+/// environment variables of the build steps.
+pub fn plan_args(gi: &GitImage, cfg: &Config, p: &BuildParams) -> (Vec<String>, Vec<EnvVar>) {
+    let ns = gi.metadata.namespace.clone().unwrap_or_default();
+    let name = gi.metadata.name.clone().unwrap_or_default();
+    let mut args = vec![
+        "plan".to_string(),
+        format!(
+            "--context-dir={}",
+            k8s_literal(&context_dir(&gi.spec.build.context))
+        ),
+        format!("--meta-dir={META_DIR}"),
+        format!("--cache-namespace={ns}/{name}"),
+        "--log-format=json".into(),
+    ];
+    // Without one, the platform of the node the build runs on.
+    if let Some(platform) = cfg.build.platforms.first() {
+        args.push(format!("--platform={}", k8s_literal(platform)));
+    }
+    if let Some(service) = gi
+        .spec
+        .build
+        .detect
+        .as_ref()
+        .and_then(|d| d.service.as_ref())
+    {
+        args.push(format!("--service={}", k8s_literal(service)));
+    }
+    for (k, v) in image_labels(gi, cfg, p) {
+        args.push(format!("--label={k}={v}"));
+    }
+    let (tenant, env) = tenant_args(gi);
+    for (k, v) in tenant {
+        args.push(format!("--build-env={k}={v}"));
+    }
+    // A rebuild request must rebuild: a new value changes the build steps' environment, so
+    // BuildKit does not reuse their cached results.
+    if !p.rebuild.is_empty() {
+        args.push(format!(
+            "--build-env={}={}",
+            keys::ARG_REBUILD,
+            k8s_literal(&p.rebuild)
+        ));
+    }
+    (args, env)
+}
+
+/// Environment variable of the BuildKit container holding the part of `--output` the
+/// controller knows (`builder: detect`); `gitimage plan` supplies the rest.
+const OUTPUT_ENV: &str = "GITIMAGE_OUTPUT";
+
+/// The `buildctl` arguments for `builder: detect`. No frontend: the build graph comes on
+/// stdin and `--output` is completed at run time, both by [`planned_build_wrapper`].
+pub fn planned_buildctl_args(
+    gi: &GitImage,
+    cfg: &Config,
+    p: &BuildParams,
+) -> (Vec<String>, Vec<EnvVar>) {
+    let mut args = vec![
+        "build".to_string(),
+        format!("--local=context={}", context_dir(&gi.spec.build.context)),
+        "--progress=rawjson".into(),
+    ];
+    args.extend(cache_args(gi, cfg));
+    let env = vec![EnvVar {
+        name: OUTPUT_ENV.into(),
+        value: Some(image_output(gi, cfg, p)),
+        ..Default::default()
+    }];
+    (args, env)
+}
+
+/// Wraps BuildKit's `command` for `builder: detect`, with what the `plan` init container
+/// wrote: the build graph on stdin, and its `--output` attributes (the image config, which raw
+/// LLB has no frontend to write) appended to the controller's. No `$(` in the script:
+/// Kubernetes would try to expand it.
+fn planned_build_wrapper(command: Vec<String>) -> Vec<String> {
+    let mut wrapped = vec![
+        "sh".into(),
+        "-c".into(),
+        format!(
+            "{{ read -r a || [ -n \"$a\" ]; }} < {META_DIR}/{} && exec \"$0\" \"$@\" \"--output=${OUTPUT_ENV},$a\" < {META_DIR}/{}",
+            keys::META_OUTPUT_ATTRS,
+            keys::META_LLB
+        ),
+    ];
+    wrapped.extend(command);
+    wrapped
 }
 
 /// Wraps BuildKit's `command` so the build also gets `GITIMAGE_COMMIT_TIME`, read from the
@@ -813,8 +955,44 @@ pub fn build_job(gi: &GitImage, cfg: &Config, p: &BuildParams) -> Job {
         ..Default::default()
     };
 
+    let detect = gi.spec.build.builder == Builder::Detect;
+    let mut init_containers = vec![clone];
+    if detect {
+        // Runs on the checkout, which it only reads, and holds no git credentials.
+        let (plan_args, plan_env) = plan_args(gi, cfg, p);
+        init_containers.push(Container {
+            name: "plan".into(),
+            image: Some(p.gitimage_image.clone()),
+            args: Some(plan_args),
+            env: Some(plan_env),
+            volume_mounts: Some(vec![
+                mount("workspace", WORKSPACE, true),
+                mount("meta", META_DIR, false),
+            ]),
+            security_context: Some(restricted()),
+            // Why there is no plan, or the error it stopped on.
+            termination_message_policy: Some("FallbackToLogsOnError".into()),
+            resources: Some(ResourceRequirements {
+                requests: Some(BTreeMap::from([
+                    ("cpu".into(), Quantity("50m".into())),
+                    ("memory".into(), Quantity("64Mi".into())),
+                ])),
+                limits: Some(BTreeMap::from([(
+                    "memory".into(),
+                    Quantity("512Mi".into()),
+                )])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+
     let layout = BuildkitLayout::for_config(cfg);
-    let (args, mut env) = buildctl_args(gi, cfg, p);
+    let (args, mut env) = if detect {
+        planned_buildctl_args(gi, cfg, p)
+    } else {
+        buildctl_args(gi, cfg, p)
+    };
     env.push(EnvVar {
         name: "DOCKER_CONFIG".into(),
         value: Some(layout.docker_config_dir.to_string()),
@@ -874,7 +1052,11 @@ pub fn build_job(gi: &GitImage, cfg: &Config, p: &BuildParams) -> Job {
     let mut buildkit = Container {
         name: "buildkit".into(),
         image: Some(layout.image.clone()),
-        command: Some(commit_time_wrapper(vec!["buildctl-daemonless.sh".into()])),
+        command: Some(if detect {
+            planned_build_wrapper(vec!["buildctl-daemonless.sh".into()])
+        } else {
+            commit_time_wrapper(vec!["buildctl-daemonless.sh".into()])
+        }),
         args: Some(args),
         env: Some(env),
         volume_mounts: Some(bk_mounts),
@@ -886,7 +1068,7 @@ pub fn build_job(gi: &GitImage, cfg: &Config, p: &BuildParams) -> Job {
         restart_policy: Some("Never".into()),
         automount_service_account_token: Some(false),
         enable_service_links: Some(false),
-        init_containers: Some(vec![clone]),
+        init_containers: Some(init_containers),
         volumes: Some(volumes),
         security_context: Some(PodSecurityContext {
             fs_group: Some(1000),
@@ -1145,6 +1327,153 @@ build:
     #[test]
     fn job_snapshot() {
         insta::assert_yaml_snapshot!(build_job(&gitimage(), &config(), &params()));
+    }
+
+    /// The test GitImage with `builder: detect` (and no build secrets, which it rejects).
+    fn detect_gitimage() -> GitImage {
+        let mut gi = gitimage();
+        gi.spec.build.builder = Builder::Detect;
+        gi.spec.build.secrets.clear();
+        gi.spec.build.detect = Some(gitimage_api::DetectSpec {
+            service: Some("api $(HOME)".into()),
+        });
+        gi
+    }
+
+    fn detect_params() -> BuildParams {
+        BuildParams {
+            secrets: vec![],
+            rebuild: "again".into(),
+            ..params()
+        }
+    }
+
+    #[test]
+    fn detect_job_snapshot() {
+        let job = build_job(&detect_gitimage(), &config(), &detect_params());
+        insta::assert_yaml_snapshot!("detect_job", job);
+    }
+
+    #[test]
+    fn detect_job_plans_between_clone_and_buildkit() {
+        let job = build_job(&detect_gitimage(), &config(), &detect_params());
+        let pod = job.spec.unwrap().template.spec.unwrap();
+        let init = pod.init_containers.unwrap();
+        assert_eq!(
+            init.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["clone", "plan"]
+        );
+
+        let plan = &init[1];
+        let args = plan.args.clone().unwrap();
+        assert_eq!(
+            args[..5],
+            [
+                "plan",
+                "--context-dir=/workspace/services/api",
+                "--meta-dir=/etc/gitimage/meta",
+                "--cache-namespace=team-a/myapp",
+                "--log-format=json",
+            ]
+        );
+        // Tenant text cannot be expanded by Kubernetes; a Secret's value is, from the env.
+        assert!(
+            args.contains(&"--service=api $$(HOME)".to_string()),
+            "{args:?}"
+        );
+        assert!(args.contains(&"--build-env=NODE_ENV=production $$(HOME)".to_string()));
+        assert!(args.contains(&"--build-env=TOKEN=$(GITIMAGE_ARG_TOKEN)".to_string()));
+        assert!(args.contains(&"--build-env=GITIMAGE_REBUILD=again".to_string()));
+        assert!(args.contains(
+            &"--label=org.opencontainers.image.revision=3f2c9e1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .to_string()
+        ));
+        assert_eq!(plan.env.as_ref().unwrap()[0].name, "GITIMAGE_ARG_TOKEN");
+        // It reads the checkout, writes only the meta dir and sees no credentials.
+        let mounts: Vec<_> = plan
+            .volume_mounts
+            .iter()
+            .flatten()
+            .map(|m| (m.name.as_str(), m.read_only))
+            .collect();
+        assert_eq!(mounts, [("workspace", Some(true)), ("meta", Some(false))]);
+
+        let buildkit = &pod.containers[0];
+        let args = buildkit.args.clone().unwrap();
+        assert_eq!(
+            args[..3],
+            [
+                "build",
+                "--local=context=/workspace/services/api",
+                "--progress=rawjson"
+            ]
+        );
+        assert!(
+            !args.iter().any(|a| a.starts_with("--frontend")
+                || a.starts_with("--output")
+                || a.starts_with("--opt")),
+            "{args:?}"
+        );
+        let env = buildkit.env.clone().unwrap();
+        let output = env.iter().find(|e| e.name == "GITIMAGE_OUTPUT").unwrap();
+        assert_eq!(
+            output.value.as_deref(),
+            Some(
+                "type=image,name=gitimage-push.gitimage-system.svc:5000/team-a/myapp:3f2c9e1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,push=true,oci-mediatypes=true"
+            )
+        );
+        let command = buildkit.command.clone().unwrap();
+        assert_eq!(command[..2], ["sh", "-c"]);
+        assert_eq!(
+            command[2],
+            "{ read -r a || [ -n \"$a\" ]; } < /etc/gitimage/meta/output-attrs && exec \"$0\" \"$@\" \"--output=$GITIMAGE_OUTPUT,$a\" < /etc/gitimage/meta/llb.pb"
+        );
+        assert!(!command[2].contains("$("), "Kubernetes would expand it");
+        assert_eq!(command[3], "buildctl-daemonless.sh");
+    }
+
+    #[test]
+    fn detect_without_a_configured_platform_builds_for_the_node() {
+        let mut cfg = config();
+        cfg.build.platforms.clear();
+        let (args, _) = plan_args(&detect_gitimage(), &cfg, &detect_params());
+        assert!(
+            !args.iter().any(|a| a.starts_with("--platform")),
+            "{args:?}"
+        );
+        let (args, _) = plan_args(&detect_gitimage(), &config(), &detect_params());
+        assert!(
+            args.contains(&"--platform=linux/amd64".to_string()),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn builder_settings_that_cannot_be_built_are_refused() {
+        assert_eq!(check_builder(&gitimage(), &config()), Ok(()));
+        assert_eq!(check_builder(&detect_gitimage(), &config()), Ok(()));
+
+        let mut stray = gitimage();
+        stray.spec.build.detect = Some(Default::default());
+        assert_eq!(
+            check_builder(&stray, &config()).unwrap_err(),
+            "spec.build.detect is set, but spec.build.builder is dockerfile"
+        );
+
+        let mut with_secrets = gitimage();
+        with_secrets.spec.build.builder = Builder::Detect;
+        assert_eq!(
+            check_builder(&with_secrets, &config()).unwrap_err(),
+            "spec.build.secrets is not supported with builder: detect yet"
+        );
+
+        let mut two = config();
+        two.build.platforms = vec!["linux/amd64".into(), "linux/arm64".into()];
+        assert_eq!(
+            check_builder(&detect_gitimage(), &two).unwrap_err(),
+            "builder: detect builds for one platform, and build.platforms lists 2"
+        );
+        assert_eq!(check_builder(&gitimage(), &two), Ok(()));
     }
 
     #[test]

@@ -169,6 +169,7 @@ mod tests {
                 build_system: "cargo".to_string(),
                 framework: None,
                 reasoning: "Detected Cargo.toml".to_string(),
+                substitutions: Vec::new(),
             },
             build: BuildStage {
                 packages: vec![

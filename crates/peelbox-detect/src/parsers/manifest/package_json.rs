@@ -1120,6 +1120,7 @@ mod tests {
                 build_system: "npm".into(),
                 framework: None,
                 reasoning: "test".into(),
+                substitutions: Vec::new(),
             },
             build: peelbox_core::output::schema::BuildStage {
                 packages: build_packages,
@@ -1218,6 +1219,7 @@ mod tests {
                 build_system: "pip".into(),
                 framework: None,
                 reasoning: "test".into(),
+                substitutions: Vec::new(),
             },
             build: peelbox_core::output::schema::BuildStage {
                 packages: vec!["python-3.11".into()],

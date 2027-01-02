@@ -978,6 +978,114 @@ async fn ui_shows_status_workloads_and_build_log() -> anyhow::Result<()> {
 
 /// Legs installed with `E2E_PERSISTENT=1` (`build.stateVolume.persistent`); elsewhere the
 /// persistent tests pass without doing anything.
+/// A shell script: the lightest thing detection can build. It needs no toolchain, so the
+/// build also fits the memory of a Kata VM; a Go toolchain install was killed there.
+const START_SH: &str = r#"#!/bin/sh
+echo "hello from a build without a Dockerfile"
+while :; do sleep 3600; done
+"#;
+
+/// `builder: detect`: a repository with no Dockerfile is detected, built from Wolfi packages by
+/// the same BuildKit pod, and runs.
+#[tokio::test]
+#[ignore]
+async fn detect_builds_a_repository_without_a_dockerfile() -> anyhow::Result<()> {
+    let client = client().await?;
+    let ns = TestNs::new(&client, "e2e-detect").await?;
+    let gitea = Gitea::default();
+    let repo = unique("detect");
+    gitea.create_repo(&repo, false).await?;
+    let sha = gitea
+        .commit(&repo, "main", &[("start.sh", START_SH)], "hello")
+        .await?;
+    create_gitimage(
+        &ns,
+        "app",
+        &format!(
+            "url: {}\ninterval: 20s\nbuild: {{ builder: detect }}",
+            Gitea::https_url(&repo)
+        ),
+    )
+    .await?;
+
+    let gi = wait_built(&ns, "app", &sha, BUILD).await?;
+    let status = gi.status.unwrap_or_default();
+    let build = &status.builds[0];
+    assert_eq!(build.outcome, BuildOutcome::Built);
+    let detected = build.detected.clone().unwrap_or_default();
+    assert_eq!(detected, "Shell/Shell");
+
+    // The build Job planned between the clone and BuildKit.
+    let job = &build_jobs(&ns, "app").await?[0];
+    let init: Vec<String> = job
+        .spec
+        .iter()
+        .filter_map(|s| s.template.spec.as_ref())
+        .flat_map(|p| p.init_containers.iter().flatten())
+        .map(|c| c.name.clone())
+        .collect();
+    assert!(
+        init.ends_with(&["clone".to_string(), "plan".to_string()]),
+        "{init:?}"
+    );
+
+    let image = status.image.unwrap_or_default();
+    let log = log_of_image(&ns, &image).await?;
+    assert!(
+        log.contains("hello from a build without a Dockerfile"),
+        "{log}"
+    );
+    Ok(())
+}
+
+/// `builder: detect` on a repository with nothing it can build fails at once with
+/// `DetectFailed`, and is not retried.
+#[tokio::test]
+#[ignore]
+async fn detect_reports_a_repository_it_cannot_build() -> anyhow::Result<()> {
+    let client = client().await?;
+    let ns = TestNs::new(&client, "e2e-nodetect").await?;
+    let gitea = Gitea::default();
+    let repo = unique("nodetect");
+    gitea.create_repo(&repo, false).await?;
+    gitea
+        .commit(
+            &repo,
+            "main",
+            &[("README.md", "# nothing to build\n")],
+            "readme",
+        )
+        .await?;
+    create_gitimage(
+        &ns,
+        "app",
+        &format!(
+            "url: {}\ninterval: 5s\nbuild: {{ builder: detect }}",
+            Gitea::https_url(&repo)
+        ),
+    )
+    .await?;
+
+    let api = ns.api::<GitImage>();
+    let message = wait_for("Failed=True DetectFailed", BUILD, || async {
+        let gi = api.get("app").await?;
+        let st = gi.status.unwrap_or_default();
+        Ok(st
+            .condition("Failed")
+            .filter(|c| c.status == "True" && c.reason == "DetectFailed")
+            .map(|c| c.message.clone()))
+    })
+    .await?;
+    assert!(message.contains("nothing to build"), "{message}");
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert_eq!(
+        build_jobs(&ns, "app").await?.len(),
+        1,
+        "detection has spoken: no retry"
+    );
+    Ok(())
+}
+
 fn persistent() -> bool {
     std::env::var("E2E_PERSISTENT").is_ok_and(|v| !v.is_empty())
 }

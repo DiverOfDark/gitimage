@@ -230,7 +230,7 @@
                   class="min-w-0 flex-1 truncate {b.outcome === 'Failed' ? 'text-failed' : ''}"
                   title={b.outcome === 'Failed' ? b.message : undefined}
                 >
-                  {outcome[b.outcome]}{#if b.outcome === 'Failed' && b.reason}: {b.reason}{/if}{#if b.sourceRevision}&nbsp;from {short(b.sourceRevision)}{/if}
+                  {outcome[b.outcome]}{#if b.outcome === 'Failed' && b.reason}: {b.reason}{/if}{#if b.sourceRevision}&nbsp;from {short(b.sourceRevision)}{/if}{#if b.detected}&nbsp;· {b.detected}{/if}
                 </span>
                 <span class="shrink-0 text-muted-foreground">{ago(b.finishedAt)}</span>
               </a>

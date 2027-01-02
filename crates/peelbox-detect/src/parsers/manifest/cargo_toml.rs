@@ -576,6 +576,7 @@ version = "0.1.0"
                 build_system: "Cargo".into(),
                 framework: None,
                 reasoning: "test".into(),
+                substitutions: Vec::new(),
             },
             build: peelbox_core::output::schema::BuildStage {
                 packages: vec!["rust-1.92".into(), "build-base".into()],
@@ -605,6 +606,7 @@ version = "0.1.0"
                 build_system: "Cargo".into(),
                 framework: None,
                 reasoning: "test".into(),
+                substitutions: Vec::new(),
             },
             build: peelbox_core::output::schema::BuildStage {
                 packages: vec!["rust-1.50".into(), "build-base".into()],
@@ -649,6 +651,7 @@ version = "0.1.0"
                 build_system: "pip".into(),
                 framework: None,
                 reasoning: "test".into(),
+                substitutions: Vec::new(),
             },
             build: peelbox_core::output::schema::BuildStage {
                 packages: vec!["python-3.11".into()],

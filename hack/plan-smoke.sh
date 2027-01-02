@@ -8,6 +8,7 @@
 #
 #   hack/plan-smoke.sh                     # rust-cargo node-npm python-pip
 #   hack/plan-smoke.sh go-mod java-maven   # any of crates/peelbox-pipeline/tests/fixtures/*/
+#   hack/plan-smoke.sh ~/src/my-app        # or any directory
 #   KEEP=1 hack/plan-smoke.sh              # leave the registry and the network up afterwards
 #
 # Needs docker, jq and curl. Pulls base images and packages from the internet.
@@ -49,15 +50,21 @@ if [ -z "$(docker ps -q -f name="^${REGISTRY}$")" ]; then
     "$REGISTRY_IMAGE" >/dev/null
 fi
 
-# What the Job's BuildKit container runs: append the planned `--output` attributes and feed
-# the planned graph to buildctl's stdin. No `$(`, as in the Job (Kubernetes would expand it).
+# What the Job's BuildKit container runs (`planned_build_wrapper` in job.rs): append the
+# planned `--output` attributes to the controller's and feed the planned graph to buildctl's
+# stdin.
 # shellcheck disable=SC2016
-WRAPPER='{ read -r attrs || [ -n "$attrs" ]; } < '"$META"'/output-attrs && output=$1 && shift && exec "$0" "$@" "--output=$output,$attrs" < '"$META"'/llb.pb'
+WRAPPER='{ read -r a || [ -n "$a" ]; } < '"$META"'/output-attrs && exec "$0" "$@" "--output=$GITIMAGE_OUTPUT,$a" < '"$META"'/llb.pb'
 
 failed=()
 for name in "$@"; do
-  fixture=$(find "$FIXTURES" -mindepth 2 -maxdepth 2 -type d -name "$name" | head -1)
-  [ -n "$fixture" ] || { echo "no fixture named $name under $FIXTURES" >&2; exit 2; }
+  if [ -d "$name" ]; then
+    fixture=$(cd "$name" && pwd)
+    name=$(basename "$fixture")
+  else
+    fixture=$(find "$PWD/$FIXTURES" -mindepth 2 -maxdepth 2 -type d -name "$name" | head -1)
+    [ -n "$fixture" ] || { echo "no directory or fixture named $name" >&2; exit 2; }
+  fi
   meta="$PWD/target/plan-smoke/$name"
   rm -rf "$meta" && mkdir -p "$meta"
   echo "=== $name: plan"
@@ -73,9 +80,9 @@ for name in "$@"; do
   if ! docker run --rm --network "$NETWORK" \
       --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
       --security-opt label=disable -e BUILDKITD_FLAGS=--oci-worker-no-process-sandbox \
-      -v "$PWD/$fixture:/workspace:ro" -v "$meta:$META:ro" \
+      -e "GITIMAGE_OUTPUT=type=image,name=$REGISTRY:5000/$image,push=true,oci-mediatypes=true,registry.insecure=true" \
+      -v "$fixture:/workspace:ro" -v "$meta:$META:ro" \
       --entrypoint sh "$BUILDKIT_IMAGE" -c "$WRAPPER" buildctl-daemonless.sh \
-      "type=image,name=$REGISTRY:5000/$image,push=true,oci-mediatypes=true,registry.insecure=true" \
       build --local=context=/workspace --progress=plain > "$meta/build.log" 2>&1; then
     tail -30 "$meta/build.log"
     echo "FAILED $name: build (log: $meta/build.log)"

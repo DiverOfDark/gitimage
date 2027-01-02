@@ -379,6 +379,7 @@ pub(crate) fn reduce(bucket: ServiceBucket, registry: &Registry) -> Result<Unive
                     None => format!("Detected from {}", filename),
                 }
             },
+            substitutions: Vec::new(),
         },
         build: BuildStage {
             packages: m.build.packages.clone(),

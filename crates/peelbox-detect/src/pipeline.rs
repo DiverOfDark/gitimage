@@ -33,7 +33,7 @@ pub(crate) use crate::types::*;
 pub(crate) use anyhow::Result;
 pub(crate) use ignore::WalkBuilder;
 pub(crate) use peelbox_core::output::schema::{
-    BuildMetadata, BuildStage, CopySpec, HealthCheck, RuntimeStage, UniversalBuild,
+    BuildMetadata, BuildStage, CopySpec, HealthCheck, RuntimeStage, Substitution, UniversalBuild,
 };
 pub(crate) use peelbox_wolfi::WolfiPackageIndex;
 pub(crate) use std::collections::HashMap;
@@ -162,8 +162,14 @@ pub fn detect_with_registry_and_wolfi(
     // Step 5: Resolve Wolfi package versions
     if let Some(wolfi) = wolfi_index {
         for build in &mut builds {
-            resolve_wolfi_packages(&mut build.build.packages, wolfi);
-            resolve_wolfi_packages(&mut build.runtime.packages, wolfi);
+            let mut substitutions = resolve_wolfi_packages(&mut build.build.packages, wolfi);
+            substitutions.extend(resolve_wolfi_packages(&mut build.runtime.packages, wolfi));
+            substitutions.sort();
+            substitutions.dedup();
+            for s in &substitutions {
+                warn!(requested = %s.requested, used = %s.used, "Wolfi does not have the requested version");
+            }
+            build.metadata.substitutions = substitutions;
         }
     }
 
@@ -400,6 +406,7 @@ app.listen(3000);
                 build_system: "npm".into(),
                 framework: Some("Express".into()),
                 reasoning: "Detected from package.json".into(),
+                substitutions: Vec::new(),
             },
             build: BuildStage {
                 packages: vec![],
@@ -444,6 +451,7 @@ app.listen(3000);
                 build_system: "npm".into(),
                 framework: None,
                 reasoning: "Detected from package.json".into(),
+                substitutions: Vec::new(),
             },
             build: BuildStage {
                 packages: vec![],
@@ -495,6 +503,7 @@ const home = process.env.HOME;
                 build_system: "npm".into(),
                 framework: None,
                 reasoning: "Detected from package.json".into(),
+                substitutions: Vec::new(),
             },
             build: BuildStage {
                 packages: vec![],

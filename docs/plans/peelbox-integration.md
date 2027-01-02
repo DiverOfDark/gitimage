@@ -19,7 +19,8 @@ Agreed on 2027-01-02.
 1. **Build toolchains.** Wolfi packages only, not official language images for the build
    stage: interpreted languages need the Wolfi runtime anyway. When the repository asks for a
    version the index does not list, the substitution is reported, never silent.
-2. **API shape.** `spec.build.builder: Dockerfile | Detect` plus `spec.build.detect.service`.
+2. **API shape.** `spec.build.builder: dockerfile | detect` plus `spec.build.detect.service`
+   (lowercase, like `onNewCommit: wait | cancel`).
 3. **Crate names.** Keep `peelbox-*` inside `crates/`, so the builder keeps its identity and
    can ship on its own later.
 4. **Import method.** Plain copy with the peelbox sha in the commit message, not a history

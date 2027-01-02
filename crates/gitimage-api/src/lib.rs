@@ -7,9 +7,9 @@ pub mod keys;
 
 pub use config::Config;
 pub use gitimage::{
-    BuildArg, BuildOutcome, BuildRecord, BuildSecret, BuildSpec, CaBundleObject, CaBundleSource,
-    Condition, ConfigMapKeyRef, GitImage, GitImageSpec, GitImageStatus, OnNewCommit, Resources,
-    SecretKeyRef, SecretRef, StateVolumeStatus,
+    BuildArg, BuildOutcome, BuildRecord, BuildSecret, BuildSpec, Builder, CaBundleObject,
+    CaBundleSource, Condition, ConfigMapKeyRef, DetectSpec, GitImage, GitImageSpec, GitImageStatus,
+    OnNewCommit, Resources, SecretKeyRef, SecretRef, StateVolumeStatus,
 };
 
 /// API group and version of every GitImage resource.

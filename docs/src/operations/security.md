@@ -4,6 +4,7 @@
 | --- | --- |
 | Git credentials | the controller (`get` on the named Secret, in memory) and the clone init container of that GitImage's builds |
 | Build secrets | the BuildKit container of that GitImage's builds, as tmpfs for one `RUN` |
+| The checked-out source | the build pod only; with `builder: detect` the `plan` init container reads it without git credentials, push token or build secrets |
 | Storage credentials | the controller (and read-only ones in gitimage-node); never build pods |
 | Push tokens | one per build Job, HS256, scoped to `<namespace>/<gitimage>`, valid only while that Job runs |
 

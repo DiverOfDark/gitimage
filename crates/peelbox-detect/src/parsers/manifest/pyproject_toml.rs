@@ -1248,6 +1248,7 @@ python_version = '3.10'
                 build_system: "pip".into(),
                 framework: None,
                 reasoning: "Detected from requirements.txt".into(),
+                substitutions: Vec::new(),
             },
             build: BuildStage {
                 packages: vec!["python-3.12".into(), "pip".into(), "build-base".into()],
@@ -1293,6 +1294,7 @@ python_version = '3.10'
                 build_system: "cargo".into(),
                 framework: None,
                 reasoning: "Detected from Cargo.toml".into(),
+                substitutions: Vec::new(),
             },
             build: BuildStage {
                 packages: vec!["rust".into()],
@@ -1344,6 +1346,7 @@ dependencies = [
                 build_system: "pip".into(),
                 framework: None,
                 reasoning: "Detected from pyproject.toml".into(),
+                substitutions: Vec::new(),
             },
             build: BuildStage {
                 packages: vec!["python-3.12".into()],
@@ -1395,6 +1398,7 @@ dependencies = [
                 build_system: "pip".into(),
                 framework: None,
                 reasoning: "Detected from requirements.txt".into(),
+                substitutions: Vec::new(),
             },
             build: BuildStage {
                 packages: vec!["python-3.12".into(), "postgresql-dev".into()],

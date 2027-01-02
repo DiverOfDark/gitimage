@@ -30,9 +30,10 @@ pub struct PlanArgs {
     /// The service to build, when the repository holds several.
     #[arg(long)]
     pub service: Option<String>,
-    /// The platform to build for.
-    #[arg(long, default_value = "linux/amd64")]
-    pub platform: String,
+    /// The platform to build for, e.g. `linux/amd64`. Default: the platform this runs on,
+    /// which in a build pod is the node BuildKit builds on.
+    #[arg(long)]
+    pub platform: Option<String>,
     /// Keeps this build's cache mounts apart from every other project's on the same
     /// BuildKit: `<namespace>/<gitimage>`.
     #[arg(long, default_value = "local")]
@@ -46,7 +47,8 @@ pub struct PlanArgs {
     /// An `APKINDEX.tar.gz` to use instead of downloading Wolfi's.
     #[arg(long)]
     pub wolfi_index: Option<PathBuf>,
-    /// Where to write `planned <service> <stack>`, or why there is no plan.
+    /// Where to write `planned <service> <stack>` (then one `substituted <requested> <used>`
+    /// line per version Wolfi does not have), or why there is no plan.
     #[arg(long, default_value = "/dev/termination-log")]
     pub termination_log: PathBuf,
 }
@@ -74,7 +76,19 @@ struct PlanFile<'a> {
 /// [`keys::PLAN_EXIT_NOTHING_DETECTED`] or [`keys::PLAN_EXIT_SERVICE_NEEDED`] when detection
 /// cannot say what to build.
 pub async fn run_plan_cli(args: PlanArgs) -> anyhow::Result<i32> {
-    let platform: Platform = args.platform.parse()?;
+    let result = plan_for_args(&args).await;
+    if let Err(e) = &result {
+        // The controller shows the termination message as the build's failure.
+        report(&args, &format!("{e:#}"));
+    }
+    result
+}
+
+async fn plan_for_args(args: &PlanArgs) -> anyhow::Result<i32> {
+    let platform: Platform = match &args.platform {
+        Some(platform) => platform.parse()?,
+        None => host_platform()?,
+    };
     let index = match &args.wolfi_index {
         Some(path) => {
             let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
@@ -82,7 +96,7 @@ pub async fn run_plan_cli(args: PlanArgs) -> anyhow::Result<i32> {
         }
         None => fetch_index(&platform).await?,
     };
-    run(&args, &platform, Arc::new(index))
+    run(args, &platform, Arc::new(index))
 }
 
 fn run(args: &PlanArgs, platform: &Platform, index: Arc<WolfiPackageIndex>) -> anyhow::Result<i32> {
@@ -127,9 +141,25 @@ fn run(args: &PlanArgs, platform: &Platform, index: Arc<WolfiPackageIndex>) -> a
     };
     write_plan(meta_dir, &plan, &json)?;
     let line = format!("planned {service} {}", stack(&plan));
-    report(args, &line);
     tracing::info!(context = %args.context_dir.display(), "{line}");
+    // One line each, after the first: the controller adds them to what it shows as detected.
+    let mut message = line;
+    for s in &plan.build.metadata.substitutions {
+        tracing::warn!(requested = %s.requested, used = %s.used, "Wolfi does not have the requested version");
+        message.push_str(&format!("\nsubstituted {} {}", s.requested, s.used));
+    }
+    report(args, &message);
     Ok(0)
+}
+
+/// `linux/<architecture>` of this process, in OCI terms.
+fn host_platform() -> anyhow::Result<Platform> {
+    let architecture = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => anyhow::bail!("no default platform for {other}: pass --platform"),
+    };
+    format!("linux/{architecture}").parse()
 }
 
 /// `Rust/Cargo` or `TypeScript/npm/Next.js`.
@@ -209,7 +239,7 @@ mod tests {
             meta_dir: Some(meta.to_path_buf()),
             dry_run: false,
             service: None,
-            platform: "linux/amd64".into(),
+            platform: Some("linux/amd64".into()),
             cache_namespace: "team-a/app".into(),
             labels: vec![("revision".into(), "abc".into())],
             build_env: vec![],
@@ -219,7 +249,7 @@ mod tests {
     }
 
     fn run_with_test_index(args: &PlanArgs) -> i32 {
-        let platform = args.platform.parse().unwrap();
+        let platform = args.platform.as_deref().unwrap().parse().unwrap();
         run(args, &platform, Arc::new(WolfiPackageIndex::for_tests())).unwrap()
     }
 
@@ -261,6 +291,42 @@ mod tests {
         assert_eq!(plan["build"]["metadata"]["language"], "Rust");
         assert_eq!(plan["imageConfig"]["config"]["Labels"]["revision"], "abc");
         assert_eq!(read("termination-log"), b"planned hello Rust/Cargo");
+    }
+
+    #[test]
+    fn a_version_wolfi_lacks_is_reported_after_the_plan() {
+        let (repo, meta) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(
+            repo.path().join("go.mod"),
+            "module example.com/hello\n\ngo 1.18\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.path().join("main.go"),
+            "package main\n\nfunc main() {}\n",
+        )
+        .unwrap();
+
+        assert_eq!(run_with_test_index(&args(repo.path(), meta.path())), 0);
+
+        let message = std::fs::read_to_string(meta.path().join("termination-log")).unwrap();
+        let mut lines = message.lines();
+        assert!(
+            lines.next().unwrap().starts_with("planned hello Go/"),
+            "{message}"
+        );
+        let substituted = lines.next().expect("a substitution line");
+        assert!(
+            substituted.starts_with("substituted go-1.18 go-1."),
+            "{message}"
+        );
+        let plan: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(meta.path().join(keys::META_PLAN)).unwrap())
+                .unwrap();
+        assert_eq!(
+            plan["build"]["metadata"]["substitutions"][0]["requested"],
+            "go-1.18"
+        );
     }
 
     #[test]

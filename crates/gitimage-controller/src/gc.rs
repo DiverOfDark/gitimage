@@ -333,6 +333,7 @@ mod tests {
                 source_revision: None,
                 reason: None,
                 message: None,
+                detected: None,
                 attempt: None,
                 finished_at: "t".into(),
             }],
@@ -352,6 +353,7 @@ mod tests {
             source_revision: None,
             reason: None,
             message: None,
+            detected: None,
             attempt: None,
             finished_at: finished_at.into(),
         };
@@ -389,6 +391,7 @@ mod tests {
             source_revision: None,
             reason: None,
             message: None,
+            detected: None,
             attempt,
             finished_at: "2026-11-07T00:10:00Z".into(),
         };
