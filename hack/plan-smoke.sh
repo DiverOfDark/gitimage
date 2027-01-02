@@ -197,7 +197,9 @@ for name in "$@"; do
           -v "$STATE:/home/user/.local/share/buildkit" \
           --entrypoint sh "$BUILDKIT_IMAGE" -c "$WRAPPER" buildctl-daemonless.sh \
           build --local=context=/workspace --progress=plain > "$meta/build.log" 2>&1; then
-        result="FAILED: build: $(grep -E '^(error|ERROR)' "$meta/build.log" | tail -1 | cut -c1-200)"
+        # No such line (an image that cannot be pulled, an empty log): the log's last line.
+        reason=$(grep -E '^(error|ERROR)' "$meta/build.log" | tail -1) || reason=$(tail -1 "$meta/build.log")
+        result="FAILED: build: ${reason:0:200}"
       else
         result=$(check "$meta" "127.0.0.1:$REGISTRY_PORT/$image" "$expect" "$service") || true
       fi
