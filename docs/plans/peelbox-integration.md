@@ -204,22 +204,37 @@ eight that do not fail for reasons outside detection's logic: a package Wolfi dr
 
 Found in phase 5:
 
-- Running as non-root broke seven fixtures that worked as root. A runtime package's own
-  `/etc/passwd` hid the base image's `nonroot` entry, so `HOME` was `/`; and Yarn's entry
-  point ran `corepack enable`, which links into `/usr/bin`. Both are fixed, and the full run
-  then matched the run as root.
-
+- Running as non-root broke seven fixtures that worked as root. The image's user had no
+  passwd entry, so `HOME` was `/` and npm could not create its cache; and Yarn's entry point
+  ran `corepack enable`, which links into `/usr/bin`. Both are fixed, and the full run then
+  matched the run as root.
 - Attestation options do take effect without a frontend, once the definition carries
   metadata for every op. The push becomes an index with an attestation manifest.
 - Scanners did not need the apk database: Trivy and BuildKit's SBOM scanner already listed the
   packages from the SBOM file each Wolfi package ships (`/var/lib/db/sbom`). Keeping the
   database makes it agree with them; it was not the fix this plan took it for.
-- The base images are not pinned at plan time (phase 5, item 3). Resolving a tag from the
+- The build image is not pinned at plan time (phase 5, item 3). Resolving a tag from the
   `plan` container needs a second registry client that bypasses BuildKit's mirror settings,
   and BuildKit resolves the same tag seconds later anyway. The provenance attestation records
-  the digests both base images resolved to.
+  the digest it resolved to.
 
-Still assumed, not run locally:
+Found by the e2e matrix, which changed the graph three times:
 
-- The graph builds under gVisor, Kata and Sysbox: the pull requests' own e2e matrix is the
-  first run there.
+- **Sysbox** cannot mount a read-only snapshot with several layers (an overlay with no upper
+  directory). Every mount of an input is now writable and has an output, as the root of a
+  Dockerfile `RUN` is.
+- **Kata**, with BuildKit's state on an `emptyDir` (a virtiofs share without xattrs), fails
+  whatever lists xattrs. BuildKit's content hash of a mounted input does, so the graph turns
+  content-based caching off for its mounts. Its merge of layers does too, so the image is no
+  longer a layer of packages merged onto Chainguard's `glibc-dynamic`: the runtime root is
+  built from Wolfi packages alone, including the five that image holds. There is no base
+  image under it any more, and the apk database names every package in it.
+- BuildKit numbers a step's outputs in the order of its mounts, whatever number a mount
+  carries. Getting that wrong exported the build's root as the image; building three
+  fixtures caught it before it was pushed, and the builder now refuses a step numbered
+  otherwise.
+
+With those changes the detect e2e cases pass on a local kind cluster under privileged,
+gVisor, Sysbox and Kata isolation with registry storage.
+
+Still not run locally: S3 storage, and Kata on S3.

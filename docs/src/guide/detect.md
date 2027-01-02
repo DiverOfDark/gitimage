@@ -114,8 +114,8 @@ build:
 ```
 
 The image is then pushed as an index holding the image and an attestation manifest. The SBOM
-lists the Wolfi packages; the provenance records the two base images with the digests they
-resolved to, which is the only record of them: the build refers to both by `:latest`.
+lists the Wolfi packages; the provenance records the image the build steps ran in, with the
+digest it resolved to, which is the only record of it: the build refers to it by `:latest`.
 
 ## Versions
 
@@ -145,7 +145,7 @@ Scala and Zig. For each, a test pins what detection decides.
 Deciding is not building. `hack/plan-smoke.sh` builds those repositories for real and runs
 the images: on 2027-01-02, 85 of their 93 services built, started and answered. The 77
 fixtures behind them are in `hack/plan-smoke.known-good`, and a weekly workflow builds them
-again, because the packages and base images they are built from keep moving.
+again, because the packages they are built from keep moving.
 
 The eight that did not work show what to expect when a stack does not build:
 
