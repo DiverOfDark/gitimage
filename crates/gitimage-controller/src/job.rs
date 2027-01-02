@@ -356,6 +356,13 @@ pub fn planned_buildctl_args(
         "--progress=rawjson".into(),
     ];
     args.extend(cache_args(gi, cfg));
+    // BuildKit itself reads the attestation options; every other `extraOpts` entry is an
+    // option of the Dockerfile frontend.
+    for (k, v) in &cfg.build.extra_opts {
+        if k.starts_with("attest:") {
+            args.push(format!("--opt={}={}", k8s_literal(k), k8s_literal(v)));
+        }
+    }
     let env = vec![EnvVar {
         name: OUTPUT_ENV.into(),
         value: Some(image_output(gi, cfg, p)),
@@ -1430,6 +1437,22 @@ build:
         );
         assert!(!command[2].contains("$("), "Kubernetes would expand it");
         assert_eq!(command[3], "buildctl-daemonless.sh");
+    }
+
+    #[test]
+    fn detect_passes_only_the_attestation_options_on() {
+        let mut cfg = config();
+        cfg.build.extra_opts = BTreeMap::from([
+            ("attest:sbom".to_string(), String::new()),
+            ("attest:provenance".to_string(), "mode=max".to_string()),
+            ("build-arg:FOO".to_string(), "bar".to_string()),
+        ]);
+        let (args, _) = planned_buildctl_args(&detect_gitimage(), &cfg, &detect_params());
+        let opts: Vec<&String> = args.iter().filter(|a| a.starts_with("--opt")).collect();
+        assert_eq!(
+            opts,
+            ["--opt=attest:provenance=mode=max", "--opt=attest:sbom="]
+        );
     }
 
     #[test]

@@ -47,7 +47,14 @@ The image has no package manager, and no shell unless the runtime needs one. Its
 are the commit's, not the build's. It is pushed, cached, gated and rolled out exactly like an
 image built from a Dockerfile.
 
-The image runs as root for now; set `securityContext.runAsUser` on the workload if it must not.
+The image runs as user and group 65532 (`nonroot`), and what the build copied into it belongs
+to that user, so the application can write next to itself. It passes `runAsNonRoot: true`. An
+application that needs root (to write under `/var`, say) needs `securityContext.runAsUser: 0`
+on the workload.
+
+The image keeps apk's database of installed packages (`/usr/lib/apk/db/installed`) and the
+SBOM file each Wolfi package ships, but no `apk` binary: a vulnerability scanner sees the
+packages, and nothing in the image can add one.
 
 ## Settings
 
@@ -60,7 +67,7 @@ The image runs as root for now; set `securityContext.runAsUser` on the workload 
 | `build.dockerfile` | ignored |
 | the chart's `build.platforms` | one platform; with several the GitImage fails with `InvalidSpec` |
 | the chart's `build.labels` | image labels, as for a Dockerfile build |
-| the chart's `build.extraOpts` | ignored: they are options of the Dockerfile frontend |
+| the chart's `build.extraOpts` | only the attestation options (`attest:sbom`, `attest:provenance`) apply; the rest are options of the Dockerfile frontend |
 
 ## Several services in one repository
 
@@ -93,6 +100,21 @@ results.
 
 If detection gets your repository wrong, write a Dockerfile; `gitimage plan --dry-run` shows
 the commands to start from.
+
+## SBOM and provenance
+
+The chart's attestation options apply to these builds as they do to Dockerfile builds:
+
+```yaml
+build:
+  extraOpts:
+    "attest:sbom": ""
+    "attest:provenance": "mode=max"
+```
+
+The image is then pushed as an index holding the image and an attestation manifest. The SBOM
+lists the Wolfi packages; the provenance records the two base images with the digests they
+resolved to, which is the only record of them: the build refers to both by `:latest`.
 
 ## Versions
 

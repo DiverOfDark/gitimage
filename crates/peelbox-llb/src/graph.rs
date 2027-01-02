@@ -9,7 +9,11 @@
 //!
 //! The runtime packages are installed into an empty directory, which becomes a layer of its
 //! own on top of `glibc-dynamic`. The result therefore has no package manager and no shell
-//! unless a runtime package brings one, and no layer of `wolfi-base`.
+//! unless a runtime package brings one, and no layer of `wolfi-base`. It does keep apk's
+//! database of what was installed, which is how a vulnerability scanner or an SBOM tool knows
+//! the image's packages.
+//!
+//! The image runs as [`RUN_AS`], and what the build copies into it belongs to that user.
 
 use peelbox_core::output::schema::UniversalBuild;
 
@@ -23,6 +27,35 @@ const PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 /// Constant in the steps' environment, so their cache keys do not change with the commit.
 /// The image exporter sets the real timestamps (`source-date-epoch`).
 const SOURCE_DATE_EPOCH: &str = "SOURCE_DATE_EPOCH=0";
+/// The user and group an image runs as: `nonroot` in the base image, as in Chainguard's own.
+pub(crate) const RUN_AS: &str = "65532:65532";
+
+/// `s` as one word of a shell command.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// A path as one word of a shell command, except that `*`, `?` and `[...]` still expand:
+/// detection copies `target/*.jar`.
+fn quote_glob(path: &str) -> String {
+    let mut word = String::new();
+    let mut literal = String::new();
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | ']') {
+            if !literal.is_empty() {
+                word.push_str(&quote(&literal));
+                literal.clear();
+            }
+            word.push(c);
+        } else {
+            literal.push(c);
+        }
+    }
+    if !literal.is_empty() {
+        word.push_str(&quote(&literal));
+    }
+    word
+}
 
 fn shell(script: String, env: Vec<String>) -> pb::Meta {
     pb::Meta {
@@ -113,8 +146,7 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
             "mkdir -p /runtime-root/etc/apk /runtime-root/var/lib/apk \
              && cp -r /etc/apk/keys /runtime-root/etc/apk/ \
              && echo \"{WOLFI_REPOSITORY}\" > /runtime-root/etc/apk/repositories \
-             && apk add --root /runtime-root --no-cache --no-scripts --initdb {}{busybox} \
-             && find /runtime-root -name \"*apk*\" -exec rm -rf {{}} +",
+             && apk add --root /runtime-root --no-cache --no-scripts --initdb {}{busybox}",
             packages.join(" ")
         );
         let mounts = vec![
@@ -137,6 +169,9 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
         // Copied by a step that mounts the same caches as the build: an artifact may live in
         // a cache directory (`target/`), which no layer of the build holds.
         let mut script = Vec::new();
+        // What the image's user must own (recursively) and must be able to enter.
+        let mut owned = Vec::new();
+        let mut entered = Vec::new();
         for copy in &spec.runtime.copy {
             let mut from = if copy.from == "." {
                 "/app/.".to_string()
@@ -145,15 +180,39 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
             };
             let to = format!("/out{}", copy.to);
             if copy.to.ends_with('/') {
-                script.push(format!("mkdir -p {to}"));
+                script.push(format!("mkdir -p {}", quote(&to)));
                 // A directory's contents, not the directory itself.
                 if from.ends_with('/') {
                     from.push('.');
                 }
             } else if let Some(parent) = std::path::Path::new(&to).parent() {
-                script.push(format!("mkdir -p {}", parent.display()));
+                script.push(format!("mkdir -p {}", quote(&parent.to_string_lossy())));
             }
-            script.push(format!("cp -vra {from} {to}"));
+            script.push(format!("cp -ra {} {}", quote_glob(&from), quote(&to)));
+
+            let destination = to.trim_end_matches('/');
+            if destination != "/out" {
+                owned.push(quote(destination));
+            }
+            // pip --user and ghcup install under /root, which only root may enter.
+            if copy.to.starts_with("/root/") && !entered.contains(&quote("/out/root")) {
+                entered.push(quote("/out/root"));
+            }
+        }
+        // The working directory: an application may write next to itself.
+        let workdir = spec.runtime.workdir.trim_end_matches('/');
+        if !workdir.is_empty() {
+            let workdir = quote(&format!("/out{workdir}"));
+            script.push(format!("mkdir -p {workdir}"));
+            if !entered.contains(&workdir) {
+                entered.push(workdir);
+            }
+        }
+        if !owned.is_empty() {
+            script.push(format!("chown -R {RUN_AS} {}", owned.join(" ")));
+        }
+        if !entered.is_empty() {
+            script.push(format!("chown {RUN_AS} {}", entered.join(" ")));
         }
         // The build's root filesystem supplies the shell and cp; /out starts as the runtime
         // base and is the result.

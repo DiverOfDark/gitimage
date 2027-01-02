@@ -214,12 +214,19 @@ impl LLBBuilder {
 
     /// The marshalled `pb.Definition`, as `buildctl build` reads it from stdin.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        // Every op gets an entry, named or not: BuildKit's attestation processors reject a
+        // definition with an op they find no metadata for ("op with unknown metas").
         let metadata = self
-            .names
+            .digests
             .iter()
-            .map(|(digest, name)| {
+            .map(|digest| {
+                let description = self
+                    .names
+                    .get(digest)
+                    .map(|name| BTreeMap::from([(CUSTOM_NAME.into(), name.clone())]))
+                    .unwrap_or_default();
                 let metadata = pb::OpMetadata {
-                    description: BTreeMap::from([(CUSTOM_NAME.into(), name.clone())]),
+                    description,
                     ..Default::default()
                 };
                 (digest.clone(), metadata)

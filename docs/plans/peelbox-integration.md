@@ -197,8 +197,19 @@ Verified in phase 2 with `hack/plan-smoke.sh` (Rust, Node and Python fixtures on
   labels, exposed ports and `created`.
 - The three images start and answer HTTP.
 
-Still assumed, not run:
+Found in phase 5:
 
-- Attestation options take effect without a frontend.
-- Scanners identify Wolfi packages from the apk database.
-- The graph builds under gVisor, Kata and Sysbox.
+- Attestation options do take effect without a frontend, once the definition carries
+  metadata for every op. The push becomes an index with an attestation manifest.
+- Scanners did not need the apk database: Trivy and BuildKit's SBOM scanner already listed the
+  packages from the SBOM file each Wolfi package ships (`/var/lib/db/sbom`). Keeping the
+  database makes it agree with them; it was not the fix this plan took it for.
+- The base images are not pinned at plan time (phase 5, item 3). Resolving a tag from the
+  `plan` container needs a second registry client that bypasses BuildKit's mirror settings,
+  and BuildKit resolves the same tag seconds later anyway. The provenance attestation records
+  the digests both base images resolved to.
+
+Still assumed, not run locally:
+
+- The graph builds under gVisor, Kata and Sysbox: the pull requests' own e2e matrix is the
+  first run there.
