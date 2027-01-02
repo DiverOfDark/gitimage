@@ -65,6 +65,35 @@ fn graph_without_build_steps_or_runtime_packages() {
     insta::assert_snapshot!(describe(&definition).unwrap());
 }
 
+/// What Sysbox and Kata need of every mount of an input (see `LLBBuilder::layer_mount`).
+#[test]
+fn inputs_are_mounted_writable_with_an_output_and_no_content_hash() {
+    use peelbox_llb::pb;
+    use prost::Message as _;
+
+    let definition =
+        pb::Definition::decode(&definition(&rust_service(), &amd64(), "x")[..]).unwrap();
+    let mut checked = 0;
+    for op in &definition.def {
+        let op = pb::Op::decode(&op[..]).unwrap();
+        let Some(pb::op::Op::Exec(exec)) = op.op else {
+            continue;
+        };
+        for mount in exec.mounts.iter().filter(|m| m.input >= 0) {
+            assert!(!mount.readonly, "{mount:?}");
+            assert!(mount.output >= 0, "{mount:?}");
+            assert_eq!(
+                mount.content_cache,
+                pb::MountContentCache::Off as i32,
+                "{mount:?}"
+            );
+            checked += 1;
+        }
+    }
+    // The roots of four steps, /app of two and /out.
+    assert_eq!(checked, 7);
+}
+
 #[test]
 fn the_same_build_gives_the_same_bytes() {
     let spec = rust_service();
