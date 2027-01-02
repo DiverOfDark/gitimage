@@ -63,7 +63,8 @@ containers:
 - The `gitimage.dev/image.<container>` annotation still names a GitImage of the pod's own
   namespace only. A new build rolls nothing in `team-a-prod`; you change the reference there.
 - With a private registry (`storage.registry.pullSecret`), `team-a-prod` gets the pull Secret
-  and its pods get it added, as in a namespace with a GitImage.
+  and its pods get it added, as in a namespace with a GitImage. The webhook skips namespaces in
+  `webhook.crossTenantNamespaces`: there, list `gitimage-pull` in the pod's `imagePullSecrets`.
 - GC keeps every image a pod runs, in any namespace.
 - Taking a namespace out of `sharedWith`, or deleting the GitImage, leaves running pods alone,
   but a new pod there is denied, also one that replaces a pod of a drained node.
