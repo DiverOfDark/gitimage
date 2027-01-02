@@ -978,20 +978,11 @@ async fn ui_shows_status_workloads_and_build_log() -> anyhow::Result<()> {
 
 /// Legs installed with `E2E_PERSISTENT=1` (`build.stateVolume.persistent`); elsewhere the
 /// persistent tests pass without doing anything.
-/// A Go module with no dependencies: the quickest thing detection can build.
-const GO_MAIN: &str = r#"package main
-
-import (
-	"fmt"
-	"time"
-)
-
-func main() {
-	fmt.Println("hello from a build without a Dockerfile")
-	for {
-		time.Sleep(time.Hour)
-	}
-}
+/// A shell script: the lightest thing detection can build. It needs no toolchain, so the
+/// build also fits the memory of a Kata VM; a Go toolchain install was killed there.
+const START_SH: &str = r#"#!/bin/sh
+echo "hello from a build without a Dockerfile"
+while :; do sleep 3600; done
 "#;
 
 /// `builder: detect`: a repository with no Dockerfile is detected, built from Wolfi packages by
@@ -1005,15 +996,7 @@ async fn detect_builds_a_repository_without_a_dockerfile() -> anyhow::Result<()>
     let repo = unique("detect");
     gitea.create_repo(&repo, false).await?;
     let sha = gitea
-        .commit(
-            &repo,
-            "main",
-            &[
-                ("go.mod", "module example.com/hello\n"),
-                ("main.go", GO_MAIN),
-            ],
-            "hello",
-        )
+        .commit(&repo, "main", &[("start.sh", START_SH)], "hello")
         .await?;
     create_gitimage(
         &ns,
@@ -1030,7 +1013,7 @@ async fn detect_builds_a_repository_without_a_dockerfile() -> anyhow::Result<()>
     let build = &status.builds[0];
     assert_eq!(build.outcome, BuildOutcome::Built);
     let detected = build.detected.clone().unwrap_or_default();
-    assert!(detected.starts_with("Go/go mod"), "{detected:?}");
+    assert_eq!(detected, "Shell/Shell");
 
     // The build Job planned between the clone and BuildKit.
     let job = &build_jobs(&ns, "app").await?[0];
