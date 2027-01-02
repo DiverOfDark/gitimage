@@ -228,7 +228,7 @@ pub(crate) fn build_graph(builder: &mut LLBBuilder, spec: &UniversalBuild) {
         // base and is the result.
         let mut mounts = vec![
             builder.readonly_mount(0, "/"),
-            builder.readonly_mount(1, "/app"),
+            builder.discarded_mount(1, "/app"),
             builder.layer_mount(2, 0, "/out"),
         ];
         mounts.extend(cache_mounts(builder));
