@@ -40,7 +40,33 @@ A pod admitted before its image exists stays `SchedulingGated` (not `Pending` on
 `Building myapp@3f2c9e1: step 4/12 RUN npm ci`, and `GitImageNotFound` if the GitImage does not
 exist yet.
 
-A pod may only reference GitImage images of its own namespace; the webhook denies anything else.
+## Running an image in another namespace
+
+A pod may only use GitImage images of its own namespace; the webhook denies anything else. To
+run the image you built and tried in one namespace in another, for example production, name that
+namespace in the GitImage:
+
+```yaml
+spec:
+  sharedWith: [team-a-prod]
+```
+
+Pods in `team-a-prod` can then use the images by reference. Take the one in `status.image`, with
+its digest:
+
+```yaml
+containers:
+  - name: web
+    image: registry.example.com/builds/team-a/myapp@sha256:...
+```
+
+- The `gitimage.dev/image.<container>` annotation still names a GitImage of the pod's own
+  namespace only. A new build rolls nothing in `team-a-prod`; you change the reference there.
+- With a private registry (`storage.registry.pullSecret`), `team-a-prod` gets the pull Secret
+  and its pods get it added, as in a namespace with a GitImage.
+- GC keeps every image a pod runs, in any namespace.
+- Taking a namespace out of `sharedWith`, or deleting the GitImage, leaves running pods alone,
+  but a new pod there is denied, also one that replaces a pod of a drained node.
 
 ## Image scanners
 

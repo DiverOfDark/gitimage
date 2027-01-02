@@ -117,14 +117,15 @@ pub fn resolve_digest_unpinned<'a>(binding: &Binding, gi: Option<&'a GitImage>) 
     status.digest_for(revision)
 }
 
-/// Mutation for a pod being created in `namespace`.
+/// Mutation for a pod being created in `namespace`. `lookup` takes a GitImage's namespace and
+/// name.
 pub fn mutate(
     pod: &Pod,
     namespace: &str,
-    lookup: impl Fn(&str) -> Option<GitImage>,
+    lookup: impl Fn(&str, &str) -> Option<GitImage>,
     cfg: &MutateConfig,
 ) -> Decision {
-    if let Some(reason) = cross_tenant_violation(pod, namespace, cfg) {
+    if let Some(reason) = cross_tenant_violation(pod, namespace, &lookup, cfg) {
         return Decision::Deny(reason);
     }
     let bindings = bindings(pod);
@@ -149,7 +150,7 @@ pub fn mutate(
                 b.container
             ));
         };
-        let gi = lookup(&b.gitimage);
+        let gi = lookup(namespace, &b.gitimage);
         match resolve_digest(b, gi.as_ref()) {
             Some(digest) => ops.push(replace(
                 slot.image_pointer(),
@@ -219,25 +220,62 @@ fn all_containers(pod: &Pod) -> impl Iterator<Item = &str> {
         .chain(eph.iter().filter_map(|c| c.image.as_deref()))
 }
 
-/// A pod may only reference GitImage hosts under its own namespace.
-pub fn cross_tenant_violation(pod: &Pod, namespace: &str, cfg: &MutateConfig) -> Option<String> {
+/// The GitImage images of other namespaces a pod uses: image, namespace, GitImage name.
+fn foreign_images<'a>(
+    pod: &'a Pod,
+    namespace: &'a str,
+    cfg: &'a MutateConfig,
+) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
     let hosts = [
         cfg.pull_host.trim_end_matches('/'),
         cfg.push_authority.as_str(),
     ];
-    for image in all_containers(pod) {
-        for host in hosts.iter().filter(|h| !h.is_empty()) {
-            if let Some(rest) = image.strip_prefix(&format!("{host}/")) {
-                let ns = rest.split('/').next().unwrap_or_default();
-                if ns != namespace {
-                    return Some(format!(
-                        "image {image:?} belongs to namespace {ns:?}; pods in {namespace:?} may only use GitImage images from their own namespace"
-                    ));
-                }
-            }
-        }
+    all_containers(pod).filter_map(move |image| {
+        let path = hosts
+            .iter()
+            .filter(|h| !h.is_empty())
+            .find_map(|h| image.strip_prefix(h)?.strip_prefix('/'))?;
+        let (ns, repo) = path.split_once('/').unwrap_or((path, ""));
+        let name = repo.split(['@', ':']).next().unwrap_or_default();
+        (ns != namespace).then_some((image, ns, name))
+    })
+}
+
+/// A pod may only use the GitImage images of its own namespace, and those of GitImages that
+/// name its namespace in `sharedWith`.
+pub fn cross_tenant_violation(
+    pod: &Pod,
+    namespace: &str,
+    lookup: impl Fn(&str, &str) -> Option<GitImage>,
+    cfg: &MutateConfig,
+) -> Option<String> {
+    foreign_images(pod, namespace, cfg)
+        .find(|(_, ns, name)| !lookup(ns, name).is_some_and(|gi| gi.spec.is_shared_with(namespace)))
+        .map(|(image, ns, _)| {
+            format!(
+                "image {image:?} belongs to namespace {ns:?}; pods in {namespace:?} may only use GitImage images from their own namespace, or of a GitImage that names {namespace:?} in spec.sharedWith"
+            )
+        })
+}
+
+/// The guard's decision for any pod that uses a GitImage image. A new pod that runs a shared
+/// image has no annotation [`mutate`] could act on, so it gets the pull Secret here.
+pub fn guard(
+    pod: &Pod,
+    namespace: &str,
+    creating: bool,
+    lookup: impl Fn(&str, &str) -> Option<GitImage>,
+    cfg: &MutateConfig,
+) -> Decision {
+    if let Some(reason) = cross_tenant_violation(pod, namespace, lookup, cfg) {
+        return Decision::Deny(reason);
     }
-    None
+    match &cfg.pull_secret {
+        Some(secret) if creating && foreign_images(pod, namespace, cfg).next().is_some() => {
+            Decision::Allow(pull_secret_ops(pod, secret))
+        }
+        _ => Decision::Allow(Vec::new()),
+    }
 }
 
 /// Patch that releases a gated pod: set each image, drop the gate and the label.
@@ -362,7 +400,7 @@ spec:
     #[test]
     fn built_image_is_patched_without_gate() {
         let p = web_pod("");
-        let Decision::Allow(ops) = mutate(&p, "team-a", |_| Some(built()), &cfg()) else {
+        let Decision::Allow(ops) = mutate(&p, "team-a", |_, _| Some(built()), &cfg()) else {
             panic!()
         };
         let out = apply(&p, ops);
@@ -378,7 +416,7 @@ spec:
     #[test]
     fn revision_pin_selects_older_build() {
         let p = web_pod("    gitimage.dev/revision.web: aaa");
-        let Decision::Allow(ops) = mutate(&p, "team-a", |_| Some(built()), &cfg()) else {
+        let Decision::Allow(ops) = mutate(&p, "team-a", |_, _| Some(built()), &cfg()) else {
             panic!()
         };
         let out = apply(&p, ops);
@@ -398,7 +436,7 @@ spec:
         let p = web_pod(
             "    gitimage.dev/revision.web: bbb\n    gitimage.dev/digest.web: \"sha256:3333333333333333333333333333333333333333333333333333333333333333\"",
         );
-        let Decision::Allow(ops) = mutate(&p, "team-a", |_| Some(built()), &cfg()) else {
+        let Decision::Allow(ops) = mutate(&p, "team-a", |_, _| Some(built()), &cfg()) else {
             panic!()
         };
         let out = apply(&p, ops);
@@ -413,7 +451,7 @@ spec:
         let p = web_pod(&format!(
             "    gitimage.dev/revision.web: bbb\n    gitimage.dev/digest.web: \"{DIGEST}\""
         ));
-        let Decision::Allow(ops) = mutate(&p, "team-a", |_| Some(built()), &cfg()) else {
+        let Decision::Allow(ops) = mutate(&p, "team-a", |_, _| Some(built()), &cfg()) else {
             panic!()
         };
         let spec = apply(&p, ops).spec.unwrap();
@@ -424,7 +462,7 @@ spec:
     #[test]
     fn missing_gitimage_gates_the_pod() {
         let p = web_pod("");
-        let Decision::Allow(ops) = mutate(&p, "team-a", |_| None, &cfg()) else {
+        let Decision::Allow(ops) = mutate(&p, "team-a", |_, _| None, &cfg()) else {
             panic!()
         };
         let out = apply(&p, ops);
@@ -441,7 +479,7 @@ spec:
             "metadata: { annotations: { gitimage.dev/image.api: myapp } }\nspec: { containers: [ { name: web, image: x } ] }",
         );
         assert!(
-            matches!(mutate(&p, "team-a", |_| None, &cfg()), Decision::Deny(m) if m.contains("api"))
+            matches!(mutate(&p, "team-a", |_, _| None, &cfg()), Decision::Deny(m) if m.contains("api"))
         );
     }
 
@@ -453,7 +491,7 @@ spec:
   schedulingGates: [ { name: other } ]
   containers: [ { name: web, image: x } ]
 "#);
-        let Decision::Allow(ops) = mutate(&p, "team-a", |_| None, &cfg()) else {
+        let Decision::Allow(ops) = mutate(&p, "team-a", |_, _| None, &cfg()) else {
             panic!()
         };
         let out = apply(&p, ops);
@@ -476,7 +514,7 @@ spec:
         let mut c = cfg();
         c.pull_secret = Some("gitimage-pull".into());
         let p = web_pod("");
-        let Decision::Allow(ops) = mutate(&p, "team-a", |_| Some(built()), &c) else {
+        let Decision::Allow(ops) = mutate(&p, "team-a", |_, _| Some(built()), &c) else {
             panic!()
         };
         let out = apply(&p, ops);
@@ -492,30 +530,83 @@ spec:
             "spec: { containers: [ { name: x, image: 'localhost:25050/team-b/app@sha256:1' } ] }",
         );
         assert!(matches!(
-            mutate(&p, "team-a", |_| None, &cfg()),
+            mutate(&p, "team-a", |_, _| None, &cfg()),
             Decision::Deny(_)
         ));
         let own = pod(
             "spec: { containers: [ { name: x, image: 'localhost:25050/team-a/app@sha256:1' } ] }",
         );
         assert_eq!(
-            mutate(&own, "team-a", |_| None, &cfg()),
+            mutate(&own, "team-a", |_, _| None, &cfg()),
             Decision::Allow(vec![])
         );
         let push = pod(
             "spec: { initContainers: [ { name: i, image: 'gitimage-push.gitimage-system.svc:5000/team-b/x:1' } ], containers: [] }",
         );
         assert!(matches!(
-            mutate(&push, "team-a", |_| None, &cfg()),
+            mutate(&push, "team-a", |_, _| None, &cfg()),
             Decision::Deny(_)
         ));
+    }
+
+    fn shared_pod() -> Pod {
+        pod("spec: { containers: [ { name: x, image: 'localhost:25050/team-b/app@sha256:1' } ] }")
+    }
+
+    /// `team-b/app`, shared with `team-a`.
+    fn shared(ns: &str, name: &str) -> Option<GitImage> {
+        let mut gi = built();
+        gi.spec.shared_with = vec!["team-a".into()];
+        ((ns, name) == ("team-b", "app")).then_some(gi)
+    }
+
+    #[test]
+    fn a_shared_image_runs_only_where_it_is_shared() {
+        let allow = Decision::Allow(vec![]);
+        let p = shared_pod();
+        assert_eq!(guard(&p, "team-a", true, shared, &cfg()), allow);
+        assert_eq!(mutate(&p, "team-a", shared, &cfg()), allow);
+        let denied = |p: &Pod, ns| matches!(guard(p, ns, true, shared, &cfg()), Decision::Deny(_));
+        assert!(denied(&p, "team-c"));
+        for image in [
+            "localhost:25050/team-b/app-2@sha256:1",
+            "localhost:25050/team-b/app/x@sha256:1",
+            "localhost:25050/team-b",
+        ] {
+            let other = pod(&format!(
+                "spec: {{ containers: [ {{ name: x, image: 'localhost:25050/team-b/app@sha256:1' }}, {{ name: y, image: '{image}' }} ] }}"
+            ));
+            assert!(denied(&other, "team-a"), "{image}");
+        }
+    }
+
+    #[test]
+    fn a_new_pod_with_a_shared_image_gets_the_pull_secret() {
+        let mut c = cfg();
+        c.pull_secret = Some("gitimage-pull".into());
+        let p = shared_pod();
+        let Decision::Allow(ops) = guard(&p, "team-a", true, shared, &c) else {
+            panic!()
+        };
+        let out = apply(&p, ops);
+        assert_eq!(
+            out.spec.unwrap().image_pull_secrets.unwrap()[0].name,
+            "gitimage-pull"
+        );
+        let none = Decision::Allow(vec![]);
+        // An ephemeral container added later: the pod's pull secrets cannot change any more.
+        assert_eq!(guard(&p, "team-a", false, shared, &c), none);
+        let own = pod(
+            "spec: { containers: [ { name: x, image: 'localhost:25050/team-a/app@sha256:1' } ] }",
+        );
+        assert_eq!(guard(&own, "team-a", true, shared, &c), none);
     }
 
     #[test]
     fn unrelated_pod_is_untouched() {
         let p = pod("spec: { containers: [ { name: x, image: nginx } ] }");
         assert_eq!(
-            mutate(&p, "team-a", |_| None, &cfg()),
+            mutate(&p, "team-a", |_, _| None, &cfg()),
             Decision::Allow(vec![])
         );
     }
@@ -523,7 +614,7 @@ spec:
     #[test]
     fn release_patch_ungates() {
         let p = web_pod("");
-        let Decision::Allow(ops) = mutate(&p, "team-a", |_| None, &cfg()) else {
+        let Decision::Allow(ops) = mutate(&p, "team-a", |_, _| None, &cfg()) else {
             panic!()
         };
         let mut gated = apply(&p, ops);

@@ -313,6 +313,57 @@ async fn cross_tenant_reference_is_denied() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A namespace in `sharedWith` runs the image another namespace built; any other is denied.
+#[tokio::test]
+#[ignore]
+async fn shared_image_runs_in_the_named_namespace_only() -> anyhow::Result<()> {
+    let client = client().await?;
+    let ns = TestNs::new(&client, "e2e-share").await?;
+    let prod = TestNs::new(&client, "e2e-share-prod").await?;
+    let other = TestNs::new(&client, "e2e-share-other").await?;
+    let gitea = Gitea::default();
+    let repo = unique("share");
+    gitea.create_repo(&repo, false).await?;
+    let sha = gitea
+        .commit(&repo, "main", &[("Dockerfile", &dockerfile("one"))], "one")
+        .await?;
+    create_gitimage(
+        &ns,
+        "app",
+        &format!(
+            "url: {}\nsharedWith: [{}]",
+            Gitea::https_url(&repo),
+            prod.name
+        ),
+    )
+    .await?;
+    let gi = wait_built(&ns, "app", &sha, BUILD).await?;
+    let image = gi.status.as_ref().and_then(|s| s.image.clone()).unwrap();
+    let pod: Pod = serde_json::from_value(serde_json::json!({
+        "metadata": { "name": "web", "labels": { "app": "web" } },
+        "spec": { "containers": [{ "name": "web", "image": image }] }
+    }))?;
+
+    let denied = other
+        .api::<Pod>()
+        .create(&PostParams::default(), &pod)
+        .await;
+    assert!(
+        matches!(denied, Err(kube::Error::Api(ref e)) if e.message.contains("spec.sharedWith")),
+        "{denied:?}"
+    );
+    prod.api::<Pod>()
+        .create(&PostParams::default(), &pod)
+        .await?;
+    wait_for("shared image running", Duration::from_secs(180), || async {
+        Ok(running_images(&prod, "web")
+            .await?
+            .contains(&image)
+            .then_some(()))
+    })
+    .await
+}
+
 /// A failing build ends as Failed with what the failing step printed, is retried only by the
 /// rebuild annotation, and a retry that succeeds replaces the failure (the build secret flips
 /// from "no" to "ok" in between).
