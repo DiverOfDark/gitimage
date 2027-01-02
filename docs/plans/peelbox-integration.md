@@ -197,7 +197,17 @@ Verified in phase 2 with `hack/plan-smoke.sh` (Rust, Node and Python fixtures on
   labels, exposed ports and `created`.
 - The three images start and answer HTTP.
 
+Found in phase 4 (every fixture built and run, 2027-01-02): 85 of 93 services work. The
+eight that do not fail for reasons outside detection's logic: a package Wolfi dropped
+(Elixir), dependencies pinned behind the newest toolchain (Ruby, Rust with an old
+`openssl-sys`, Zig), and a workspace member with nothing to run.
+
 Found in phase 5:
+
+- Running as non-root broke seven fixtures that worked as root. A runtime package's own
+  `/etc/passwd` hid the base image's `nonroot` entry, so `HOME` was `/`; and Yarn's entry
+  point ran `corepack enable`, which links into `/usr/bin`. Both are fixed, and the full run
+  then matched the run as root.
 
 - Attestation options do take effect without a frontend, once the definition carries
   metadata for every op. The push becomes an index with an attestation manifest.

@@ -47,10 +47,10 @@ The image has no package manager, and no shell unless the runtime needs one. Its
 are the commit's, not the build's. It is pushed, cached, gated and rolled out exactly like an
 image built from a Dockerfile.
 
-The image runs as user and group 65532 (`nonroot`), and what the build copied into it belongs
-to that user, so the application can write next to itself. It passes `runAsNonRoot: true`. An
-application that needs root (to write under `/var`, say) needs `securityContext.runAsUser: 0`
-on the workload.
+The image runs as user and group 65532 (`nonroot`, home `/home/nonroot`), and what the build
+copied into it belongs to that user, so the application can write next to itself. It passes
+`runAsNonRoot: true`. An application that needs root (to write under `/var`, say) needs
+`securityContext.runAsUser: 0` on the workload.
 
 The image keeps apk's database of installed packages (`/usr/lib/apk/db/installed`) and the
 SBOM file each Wolfi package ships, but no `apk` binary: a vulnerability scanner sees the
@@ -137,5 +137,21 @@ Deno, .NET (C#, F#), Elixir, Go, Haskell, Java and Kotlin (Maven, Gradle), Node.
 Yarn, and the common frameworks), PHP, Python (pip, Poetry, Pipenv, PDM, Conda), Ruby, Rust,
 Scala and Zig. For each, a test pins what detection decides.
 
-Fewer are built and run by a test so far: Rust with Cargo, Node.js with npm, Python with pip,
-and Go. Treat the rest as best effort.
+Deciding is not building. `hack/plan-smoke.sh` builds those repositories for real and runs
+the images: on 2027-01-02, 85 of their 93 services built, started and answered. The 77
+fixtures behind them are in `hack/plan-smoke.known-good`, and a weekly workflow builds them
+again, because the packages and base images they are built from keep moving.
+
+The eight that did not work show what to expect when a stack does not build:
+
+| Fixture | Why |
+| --- | --- |
+| Elixir (2) | Wolfi has no `elixir` package any more; the plan fails and says so |
+| Ruby with Sinatra (2) | detection picks the newest Ruby, which the pinned Sinatra does not load on |
+| Rust with `openssl-sys` 0.9.111 | it does not build against the OpenSSL Wolfi ships |
+| Zig (2) | the sources do not compile with the Zig version Wolfi ships |
+| one member of a uv workspace | a library with nothing to run |
+
+None of these is specific to one repository: a stack whose toolchain Wolfi drops, or a
+dependency pinned behind the newest toolchain, fails the same way. Pin the toolchain version
+in the repository (see [Versions](#versions)), or write a Dockerfile.
