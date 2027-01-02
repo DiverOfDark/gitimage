@@ -133,9 +133,16 @@ pub struct BuildSpec {
     /// Working directory relative to the repo root; also the path F7 watches for changes.
     #[serde(default = "default_context")]
     pub context: String,
-    /// Dockerfile path relative to `context`.
+    /// Dockerfile path relative to `context`. Not used with `builder: detect`.
     #[serde(default = "default_dockerfile")]
     pub dockerfile: String,
+    /// What the image is built from: the repository's Dockerfile, or what detection finds in
+    /// the repository.
+    #[serde(default)]
+    pub builder: Builder,
+    /// Settings for `builder: detect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detect: Option<DetectSpec>,
     /// Build args, each a literal value or a Secret key. They end up in image history:
     /// use `secrets` for real secrets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -161,6 +168,8 @@ impl Default for BuildSpec {
         Self {
             context: default_context(),
             dockerfile: default_dockerfile(),
+            builder: Builder::default(),
+            detect: None,
             args: BTreeMap::new(),
             secrets: Vec::new(),
             resources: None,
@@ -209,6 +218,27 @@ pub struct Resources {
     pub requests: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub limits: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Builder {
+    /// Build `dockerfile` with BuildKit's Dockerfile frontend.
+    #[default]
+    Dockerfile,
+    /// No Dockerfile: detect the language, build system and framework from the repository's
+    /// manifests and build a distroless image from Wolfi packages. `args` become environment
+    /// variables of the build steps; `secrets` are not supported yet.
+    Detect,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DetectSpec {
+    /// The service to build when `context` holds several (a workspace, a monorepo). A build
+    /// that needs it fails with `DetectFailed` and lists the names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, JsonSchema)]
@@ -342,6 +372,9 @@ pub struct BuildRecord {
     /// 512 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// `builder: detect`: what was detected, e.g. `Rust/Cargo/Actix Web`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected: Option<String>,
     /// The build Job attempt this record came from. Absent for records without a Job (e.g.
     /// `Reused` found before building) and for records written before this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,6 +422,8 @@ pub mod failure_reasons {
     pub const CLONE_FAILED: &str = "CloneFailed";
     pub const BUILD_FAILED: &str = "BuildFailed";
     pub const PUSH_FAILED: &str = "PushFailed";
+    /// `builder: detect` found nothing it can build, or several services and none chosen.
+    pub const DETECT_FAILED: &str = "DetectFailed";
     /// BuildKit's state volume ran out of space. With `build.stateVolume.persistent` the build
     /// is retried once on an emptied volume first.
     pub const OUT_OF_SPACE: &str = "OutOfSpace";
@@ -489,6 +524,7 @@ interval: 5m
                     source_revision: None,
                     reason: None,
                     message: None,
+                    detected: None,
                     attempt: None,
                     finished_at: "2026-11-07T00:00:00Z".into(),
                 },
@@ -500,6 +536,7 @@ interval: 5m
                     source_revision: None,
                     reason: None,
                     message: None,
+                    detected: None,
                     attempt: None,
                     finished_at: "2026-11-07T00:00:00Z".into(),
                 },

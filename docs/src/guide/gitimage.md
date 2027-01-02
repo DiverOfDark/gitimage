@@ -16,6 +16,8 @@ spec:
   build:
     context: .                        # repo-relative build directory
     dockerfile: Dockerfile            # relative to context
+    builder: dockerfile               # dockerfile | detect: see Builds without a Dockerfile
+    detect: { service: api }          # optional, builder: detect only
     args: {}                          # see Credentials, build secrets and args
     secrets: []
     resources: { requests: { cpu: "1", memory: 2Gi }, limits: { memory: 4Gi } }
@@ -30,14 +32,15 @@ spec:
 | `latestRevision` | newest commit seen on the ref |
 | `revision` | commit whose image is current |
 | `image` | `<pull host>/<namespace>/<name>@sha256:...` |
-| `builds[]` | newest first, up to 10: `revision`, `outcome` (`Built`, `Reused`, `Superseded`, `Failed`), `digest`, `contextTree`, `sourceRevision`, `reason`, `message` (the error, kept after the build log is gone), `attempt` (the build Job's), `finishedAt` |
+| `builds[]` | newest first, up to 10: `revision`, `outcome` (`Built`, `Reused`, `Superseded`, `Failed`), `digest`, `contextTree`, `sourceRevision`, `reason`, `message` (the error, kept after the build log is gone), `detected` (`builder: detect`: what was found, e.g. `Rust/Cargo/Actix Web`), `attempt` (the build Job's), `finishedAt` |
 | `stateVolume` | with `build.stateVolume.persistent`: the BuildKit state volume when the newest build started, in bytes: `sizeBytes`, `usedBytes`, `freeBytes`, `prunedBytes`, `wantFreeBytes`, `peakBytes` (the most a recent build grew it by), `emptied` (why it was emptied), `sharedFilesystem` (the storage does not enforce the size: `freeBytes` is the node filesystem's, `usedBytes` unknown) |
 | `webhookURL` | push-hook URL to paste into the git host (needs `hooks.baseURL`) |
 | `handledRebuild` | the last `gitimage.dev/rebuild` value whose rebuild finished; a different annotation value is a rebuild still to do |
 | `conditions` | `Ready`, `Building` (message = current BuildKit step), `Failed` (reason) |
 
-Failure reasons: `ResolveFailed`, `SecretMissing`, `CloneFailed`, `BuildFailed`, `PushFailed`,
-`OutOfSpace`, `DeadlineExceeded`, `PodCreationFailed`, `ReconcileError`. `SecretMissing` also
+Failure reasons: `ResolveFailed`, `SecretMissing`, `InvalidSpec`, `CloneFailed`, `DetectFailed`,
+`BuildFailed`, `PushFailed`, `OutOfSpace`, `DeadlineExceeded`, `PodCreationFailed`,
+`ReconcileError`. `SecretMissing` also
 covers a `caBundle` that is missing or holds no certificate.
 
 `ReconcileError` means the controller itself failed, for example because the API server

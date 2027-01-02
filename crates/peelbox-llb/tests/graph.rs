@@ -17,6 +17,7 @@ fn rust_service() -> UniversalBuild {
             build_system: "Cargo".into(),
             framework: None,
             reasoning: String::new(),
+            substitutions: Vec::new(),
         },
         build: BuildStage {
             packages: vec!["rust-1.92".into(), "build-base".into()],
