@@ -8,12 +8,22 @@ use serde_json::{Value, json};
 
 use crate::builder::Platform;
 
-const DEFAULT_PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// The environment of every image unless `spec` sets it: what Chainguard's images set in
+/// their own config, and the user's home directory, where package managers keep their caches.
+const DEFAULT_ENV: [(&str, &str); 3] = [
+    ("HOME", crate::graph::RUN_AS_HOME),
+    (
+        "PATH",
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    ),
+    ("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt"),
+];
 
 /// Entry point, environment, working directory and exposed ports from `spec`, plus `labels`.
+/// The image runs as its `nonroot` user.
 ///
-/// The base image's config is not inherited, so `PATH` is always set: without it a container
-/// has no search path at all.
+/// The image is built from nothing, so nothing else sets its environment: without `PATH` a
+/// container has no search path at all.
 pub fn image_config(
     spec: &UniversalBuild,
     platform: &Platform,
@@ -25,8 +35,10 @@ pub fn image_config(
         .iter()
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
-    if !spec.runtime.env.contains_key("PATH") {
-        env.push(DEFAULT_PATH.into());
+    for (name, value) in DEFAULT_ENV {
+        if !spec.runtime.env.contains_key(name) {
+            env.push(format!("{name}={value}"));
+        }
     }
     env.sort();
 
@@ -37,6 +49,7 @@ pub fn image_config(
     let mut config = json!({
         "Entrypoint": spec.runtime.command,
         "Env": env,
+        "User": crate::graph::RUN_AS,
         "WorkingDir": workdir,
     });
     if !labels.is_empty() {

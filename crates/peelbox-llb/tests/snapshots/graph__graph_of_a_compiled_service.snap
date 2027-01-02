@@ -17,13 +17,13 @@ expression: describe(&definition).unwrap()
     /app/.cargo <- cache team-a/hello/.cargo
     /app/target <- cache team-a/hello/target
 4 exec "Install runtime packages" inputs: 0:0
-    args: ["sh", "-c", "mkdir -p /runtime-root/etc/apk /runtime-root/var/lib/apk && cp -r /etc/apk/keys /runtime-root/etc/apk/ && echo \"https://packages.wolfi.dev/os\" > /runtime-root/etc/apk/repositories && apk add --root /runtime-root --no-cache --no-scripts --initdb ca-certificates ca-certificates-bundle glibc libgcc libstdc++ wolfi-baselayout && find /runtime-root -name \"*apk*\" -exec rm -rf {} +"]
+    args: ["sh", "-c", "mkdir -p /runtime-root/etc/apk /runtime-root/var/lib/apk && cp -r /etc/apk/keys /runtime-root/etc/apk/ && echo \"https://packages.wolfi.dev/os\" > /runtime-root/etc/apk/repositories && apk add --root /runtime-root --no-cache --no-scripts --initdb ca-certificates ca-certificates-bundle glibc libgcc libstdc++ wolfi-baselayout && { grep -q '^nonroot:' /runtime-root/etc/passwd || echo 'nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin' >> /runtime-root/etc/passwd; } && { grep -q '^nonroot:' /runtime-root/etc/group || echo 'nonroot:x:65532:' >> /runtime-root/etc/group; } && mkdir -p /runtime-root/home/nonroot && chown 65532:65532 /runtime-root/home/nonroot && chmod 700 /runtime-root/home/nonroot"]
     env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "SOURCE_DATE_EPOCH=0"]
     / <- input 0 -> output 0
     /runtime-root <- empty -> output 1
     /tmp <- tmpfs
 5 exec "Copy artifacts" inputs: 3:0 3:1 4:1
-    args: ["sh", "-c", "mkdir -p /out/app && cp -vra /app/target/release/hello /out/app/hello"]
+    args: ["sh", "-c", "mkdir -p '/out/app' && cp -ra '/app/target/release/hello' '/out/app/hello' && mkdir -p '/out/app' && chown -R 65532:65532 '/out/app/hello' && chown 65532:65532 '/out/app'"]
     env: ["SOURCE_DATE_EPOCH=0"]
     / <- input 0 -> output 0
     /app <- input 1 -> output 1

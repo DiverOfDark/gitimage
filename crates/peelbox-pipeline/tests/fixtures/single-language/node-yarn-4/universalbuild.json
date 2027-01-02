@@ -44,7 +44,7 @@
       "command": [
         "sh",
         "-c",
-        "corepack enable && exec yarn start"
+        "mkdir -p /tmp/corepack && corepack enable --install-directory /tmp/corepack && PATH=/tmp/corepack:$PATH exec yarn start"
       ],
       "workdir": "/app",
       "ports": [

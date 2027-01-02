@@ -48,7 +48,14 @@ package or from the build. It has no package manager, and no shell unless the ru
 one. Its timestamps are the commit's, not the build's. It is pushed, cached, gated and rolled
 out exactly like an image built from a Dockerfile.
 
-The image runs as root for now; set `securityContext.runAsUser` on the workload if it must not.
+The image runs as user and group 65532 (`nonroot`, home `/home/nonroot`), and what the build
+copied into it belongs to that user, so the application can write next to itself. It passes
+`runAsNonRoot: true`. An application that needs root (to write under `/var`, say) needs
+`securityContext.runAsUser: 0` on the workload.
+
+The image keeps apk's database of installed packages (`/usr/lib/apk/db/installed`) and the
+SBOM file each Wolfi package ships, but no `apk` binary: a vulnerability scanner sees the
+packages, and nothing in the image can add one.
 
 ## Settings
 
@@ -61,7 +68,7 @@ The image runs as root for now; set `securityContext.runAsUser` on the workload 
 | `build.dockerfile` | ignored |
 | the chart's `build.platforms` | one platform; with several the GitImage fails with `InvalidSpec` |
 | the chart's `build.labels` | image labels, as for a Dockerfile build |
-| the chart's `build.extraOpts` | ignored: they are options of the Dockerfile frontend |
+| the chart's `build.extraOpts` | only the attestation options (`attest:sbom`, `attest:provenance`) apply; the rest are options of the Dockerfile frontend |
 
 ## Several services in one repository
 
@@ -95,6 +102,21 @@ results.
 If detection gets your repository wrong, write a Dockerfile; `gitimage plan --dry-run` shows
 the commands to start from.
 
+## SBOM and provenance
+
+The chart's attestation options apply to these builds as they do to Dockerfile builds:
+
+```yaml
+build:
+  extraOpts:
+    "attest:sbom": ""
+    "attest:provenance": "mode=max"
+```
+
+The image is then pushed as an index holding the image and an attestation manifest. The SBOM
+lists the Wolfi packages; the provenance records the image the build steps ran in, with the
+digest it resolved to, which is the only record of it: the build refers to it by `:latest`.
+
 ## Versions
 
 Toolchains and runtimes are Wolfi packages (`nodejs-22`, `python-3.13`, `go-1.25`). Detection
@@ -120,5 +142,21 @@ Deno, .NET (C#, F#), Elixir, Go, Haskell, Java and Kotlin (Maven, Gradle), Node.
 Yarn, and the common frameworks), PHP, Python (pip, Poetry, Pipenv, PDM, Conda), Ruby, Rust,
 Scala and Zig. For each, a test pins what detection decides.
 
-Fewer are built and run by a test so far: Rust with Cargo, Node.js with npm, Python with pip,
-and Go. Treat the rest as best effort.
+Deciding is not building. `hack/plan-smoke.sh` builds those repositories for real and runs
+the images: on 2027-01-02, 85 of their 93 services built, started and answered. The 77
+fixtures behind them are in `hack/plan-smoke.known-good`, and a weekly workflow builds them
+again, because the packages they are built from keep moving.
+
+The eight that did not work show what to expect when a stack does not build:
+
+| Fixture | Why |
+| --- | --- |
+| Elixir (2) | Wolfi has no `elixir` package any more; the plan fails and says so |
+| Ruby with Sinatra (2) | detection picks the newest Ruby, which the pinned Sinatra does not load on |
+| Rust with `openssl-sys` 0.9.111 | it does not build against the OpenSSL Wolfi ships |
+| Zig (2) | the sources do not compile with the Zig version Wolfi ships |
+| one member of a uv workspace | a library with nothing to run |
+
+None of these is specific to one repository: a stack whose toolchain Wolfi drops, or a
+dependency pinned behind the newest toolchain, fails the same way. Pin the toolchain version
+in the repository (see [Versions](#versions)), or write a Dockerfile.

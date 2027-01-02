@@ -978,8 +978,37 @@ async fn detect_builds_a_repository_without_a_dockerfile() -> anyhow::Result<()>
         "{init:?}"
     );
 
+    // The image names a numeric non-root user, so the kubelet runs it under `runAsNonRoot`.
     let image = status.image.unwrap_or_default();
-    let log = log_of_image(&ns, &image).await?;
+    let web: Deployment = serde_json::from_value(serde_json::json!({
+        "metadata": { "name": "web" },
+        "spec": {
+            "replicas": 1,
+            "selector": { "matchLabels": { "app": "web" } },
+            "template": {
+                "metadata": {
+                    "labels": { "app": "web" },
+                    "annotations": { "gitimage.dev/image.web": "app" }
+                },
+                "spec": {
+                    "terminationGracePeriodSeconds": 1,
+                    "securityContext": { "runAsNonRoot": true },
+                    "containers": [{
+                        "name": "web",
+                        "image": "placeholder",
+                        "securityContext": {
+                            "allowPrivilegeEscalation": false,
+                            "capabilities": { "drop": ["ALL"] }
+                        }
+                    }]
+                }
+            }
+        }
+    }))?;
+    ns.api::<Deployment>()
+        .create(&PostParams::default(), &web)
+        .await?;
+    let log = log_of_running(&ns, &image).await?;
     assert!(
         log.contains("hello from a build without a Dockerfile"),
         "{log}"

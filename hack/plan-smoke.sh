@@ -18,6 +18,7 @@
 #   hack/plan-smoke.sh --all               # every fixture detection has a snapshot for
 #   hack/plan-smoke.sh --compat            # every fetched example with a compat snapshot
 #   KEEP=1 hack/plan-smoke.sh              # leave the registry, network and BuildKit state up
+#   ATTEST=1 hack/plan-smoke.sh            # with SBOM and provenance; each push must carry them
 #
 # Results go to target/plan-smoke/results.tsv; each service's logs are next to it.
 # Needs docker, jq and curl. Pulls base images and packages from the internet.
@@ -28,10 +29,12 @@ FIXTURES=crates/peelbox-pipeline/tests/fixtures
 COMPAT=crates/peelbox-pipeline/tests/compat-snapshots
 EXTERNAL=target/external
 KNOWN_GOOD=hack/plan-smoke.known-good
-NETWORK=gitimage-plan-smoke
-REGISTRY=plan-smoke-registry
-STATE=plan-smoke-buildkit
-APP=plan-smoke-app
+# Two runs at once need different names and ports: SMOKE_NAME, REGISTRY_PORT, APP_PORT.
+SMOKE_NAME=${SMOKE_NAME:-plan-smoke}
+NETWORK=gitimage-$SMOKE_NAME
+REGISTRY=$SMOKE_NAME-registry
+STATE=$SMOKE_NAME-buildkit
+APP=$SMOKE_NAME-app
 REGISTRY_PORT=${REGISTRY_PORT:-5005}
 APP_PORT=${APP_PORT:-18080}
 DH=${E2E_DOCKERHUB_PREFIX:-docker.io/}
@@ -39,7 +42,7 @@ REGISTRY_IMAGE=${REGISTRY_IMAGE:-${DH}library/registry:3}
 # The rootless BuildKit image the chart ships.
 BUILDKIT_IMAGE=${BUILDKIT_IMAGE:-$(sed -n 's/^  image: \(moby\/buildkit:.*-rootless\)$/\1/p' charts/gitimage/values.yaml)}
 META=/etc/gitimage/meta
-OUT="$PWD/target/plan-smoke"
+OUT="$PWD/target/$SMOKE_NAME"
 
 case "${1:-}" in
   --all)
@@ -188,7 +191,8 @@ for name in "$@"; do
       result="FAILED: plan: $(head -1 "$meta/termination-log" 2>/dev/null || tail -1 "$meta/plan.log")"
     else
       detected=$(head -1 "$meta/termination-log" | cut -d' ' -f3-)
-      image="smoke/$(echo "$name${service:+-$service}" | tr '[:upper:]_' '[:lower:]-'):test"
+      # A registry repository name: lowercase letters, digits, dots and dashes.
+      image="smoke/$(printf '%s' "$name${service:+-$service}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.-' '-'):test"
       if ! docker run --rm --network "$NETWORK" \
           --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
           --security-opt label=disable -e BUILDKITD_FLAGS=--oci-worker-no-process-sandbox \
@@ -196,8 +200,13 @@ for name in "$@"; do
           -v "$fixture:/workspace:ro" -v "$meta:$META:ro" \
           -v "$STATE:/home/user/.local/share/buildkit" \
           --entrypoint sh "$BUILDKIT_IMAGE" -c "$WRAPPER" buildctl-daemonless.sh \
-          build --local=context=/workspace --progress=plain > "$meta/build.log" 2>&1; then
+          build --local=context=/workspace --progress=plain \
+          ${ATTEST:+--opt=attest:sbom= --opt=attest:provenance=mode=max} > "$meta/build.log" 2>&1; then
         result="FAILED: build: $(grep -E '^(error|ERROR)' "$meta/build.log" | tail -1 | cut -c1-200)"
+      elif [ -n "${ATTEST:-}" ] && ! curl -fsS -H 'Accept: application/vnd.oci.image.index.v1+json' \
+          "http://127.0.0.1:$REGISTRY_PORT/v2/${image%:*}/manifests/${image##*:}" \
+          | jq -e '[.manifests[]?.annotations["vnd.docker.reference.type"]] | index("attestation-manifest")' >/dev/null; then
+        result="FAILED: the push has no attestation manifest"
       else
         result=$(check "$meta" "127.0.0.1:$REGISTRY_PORT/$image" "$expect" "$service") || true
       fi

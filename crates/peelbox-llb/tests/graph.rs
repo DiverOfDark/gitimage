@@ -95,6 +95,38 @@ fn inputs_are_mounted_writable_with_an_output_and_no_content_hash() {
 }
 
 #[test]
+fn copied_paths_are_quoted_but_globs_expand() {
+    let mut spec = rust_service();
+    spec.runtime.workdir = "/srv/my app".into();
+    spec.runtime.copy = vec![
+        CopySpec {
+            from: "target/*.jar".into(),
+            to: "/app/app.jar".into(),
+        },
+        CopySpec {
+            from: "my dir/it's here/".into(),
+            to: "/root/.local/".into(),
+        },
+    ];
+    let graph = describe(&definition(&spec, &amd64(), "x")).unwrap();
+    let copy = graph
+        .lines()
+        .skip_while(|line| !line.contains("\"Copy artifacts\""))
+        .nth(1)
+        .unwrap();
+    for expected in [
+        "cp -ra '/app/target/'*'.jar' '/out/app/app.jar'",
+        r"cp -ra '/app/my dir/it'\\''s here/.' '/out/root/.local/'",
+        "mkdir -p '/out/srv/my app'",
+        // The image's user owns what was copied, and can enter /root and its working directory.
+        "chown -R 65532:65532 '/out/app/app.jar' '/out/root/.local'",
+        "chown 65532:65532 '/out/root' '/out/srv/my app'",
+    ] {
+        assert!(copy.contains(expected), "no {expected:?} in {copy}");
+    }
+}
+
+#[test]
 fn the_same_build_gives_the_same_bytes() {
     let spec = rust_service();
     assert_eq!(
@@ -140,8 +172,13 @@ fn image_config_defaults() {
     assert_eq!(config["config"]["WorkingDir"], "/");
     assert_eq!(
         config["config"]["Env"],
-        serde_json::json!(["PATH=/opt/bin"])
+        serde_json::json!([
+            "HOME=/home/nonroot",
+            "PATH=/opt/bin",
+            "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+        ])
     );
+    assert_eq!(config["config"]["User"], "65532:65532");
     assert!(config["config"].get("Labels").is_none());
     assert!(config["config"].get("ExposedPorts").is_none());
 }

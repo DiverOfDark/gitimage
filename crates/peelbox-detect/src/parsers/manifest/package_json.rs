@@ -1099,7 +1099,13 @@ pub(crate) fn wrap_yarn_corepack_entrypoint(build: &mut UniversalBuild) {
     build.runtime.command = vec![
         "sh".to_string(),
         "-c".to_string(),
-        format!("corepack enable && exec {}", original_cmd),
+        // Shims in a directory any user can write, first on PATH: the image does not run as
+        // root, and `corepack enable` alone links into /usr/bin.
+        format!(
+            "mkdir -p /tmp/corepack && corepack enable --install-directory /tmp/corepack \
+             && PATH=/tmp/corepack:$PATH exec {}",
+            original_cmd
+        ),
     ];
 }
 
