@@ -117,17 +117,6 @@ impl LLBBuilder {
         })
     }
 
-    pub(crate) fn create_merge(&mut self, edges: &[(i64, i64)]) -> i64 {
-        let inputs = (0..edges.len())
-            .map(|i| pb::MergeInput { input: i as i64 })
-            .collect();
-        self.add_op(pb::Op {
-            inputs: self.inputs(edges),
-            op: Some(pb::op::Op::Merge(pb::MergeOp { inputs })),
-            ..Default::default()
-        })
-    }
-
     pub(crate) fn create_exec(
         &mut self,
         name: &str,
@@ -275,7 +264,6 @@ pub fn describe(definition: &[u8]) -> Result<String> {
                 }
                 out.push_str(&format!(" [{platform}]\n"));
             }
-            Some(pb::op::Op::Merge(_)) => out.push_str(&format!("{i} merge {inputs}\n")),
             Some(pb::op::Op::Exec(exec)) => {
                 let name = definition
                     .metadata
