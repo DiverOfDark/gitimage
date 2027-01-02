@@ -8,7 +8,7 @@ expression: describe(&definition).unwrap()
 3 exec "Copy artifacts" inputs: 0:0 2:0 1:0
     args: ["sh", "-c", "mkdir -p /out/app/ && cp -vra /app/. /out/app/"]
     env: ["SOURCE_DATE_EPOCH=0"]
-    / <- input 0 (read-only)
-    /app <- input 1 (changes discarded)
+    / <- input 0 -> output 1
+    /app <- input 1 -> output 2
     /out <- input 2 -> output 0
 4 result 3:0

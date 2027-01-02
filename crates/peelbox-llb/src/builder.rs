@@ -180,37 +180,17 @@ impl LLBBuilder {
 
     /// Mounts input `input` (`-1`: an empty directory) writable; what the step leaves there
     /// is its output `output`.
+    ///
+    /// The only way this graph mounts an input, also one a step merely reads. For a mount
+    /// that is read-only or has no output, BuildKit keys the step's cache on a hash of the
+    /// mounted content, and computing it fails under Kata ("operation not supported"); a
+    /// read-only mount of a snapshot with several layers also cannot be mounted under Sysbox.
+    /// A writable mount with an output is what a Dockerfile `RUN` has for its root.
     pub(crate) fn layer_mount(&self, input: i64, output: i64, dest: &str) -> pb::Mount {
         pb::Mount {
             input,
             dest: dest.into(),
             output,
-            mount_type: pb::MountType::Bind as i32,
-            ..Default::default()
-        }
-    }
-
-    pub(crate) fn readonly_mount(&self, input: i64, dest: &str) -> pb::Mount {
-        pb::Mount {
-            input,
-            dest: dest.into(),
-            output: -1,
-            readonly: true,
-            mount_type: pb::MountType::Bind as i32,
-            ..Default::default()
-        }
-    }
-
-    /// Mounts input `input` writable and throws away what the step changes there.
-    ///
-    /// For an input the step only reads, at a path other than `/`. A read-only mount of a
-    /// snapshot with several layers is an overlay with no upper directory, which BuildKit
-    /// cannot mount under Sysbox; this one is an ordinary overlay.
-    pub(crate) fn discarded_mount(&self, input: i64, dest: &str) -> pb::Mount {
-        pb::Mount {
-            input,
-            dest: dest.into(),
-            output: -1,
             mount_type: pb::MountType::Bind as i32,
             ..Default::default()
         }
@@ -326,11 +306,8 @@ fn describe_mount(mount: &pb::Mount) -> String {
         _ => format!("input {}", mount.input),
     };
     let mut line = format!("{} <- {source}", mount.dest);
-    let reads_an_input = mount.input >= 0 && mount.mount_type == pb::MountType::Bind as i32;
     if mount.readonly {
         line.push_str(" (read-only)");
-    } else if mount.output < 0 && reads_an_input {
-        line.push_str(" (changes discarded)");
     }
     if mount.output >= 0 {
         line.push_str(&format!(" -> output {}", mount.output));
