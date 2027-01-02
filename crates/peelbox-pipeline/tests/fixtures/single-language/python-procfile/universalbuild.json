@@ -48,11 +48,14 @@
         }
       ],
       "command": [
-        "flask",
-        "run"
+        "gunicorn",
+        "app:app",
+        "--bind",
+        "0.0.0.0:8000"
       ],
       "workdir": "/app",
       "ports": [
+        8000,
         5000
       ],
       "health": {

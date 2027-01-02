@@ -251,13 +251,12 @@ pub(crate) fn reduce(bucket: ServiceBucket, registry: &Registry) -> Result<Unive
             .find(parts.get(env_prefix_end).copied().unwrap_or(""))
             .unwrap_or(0)..];
         let remaining = remaining.trim();
-        // If the command contains shell operators, wrap with sh -c to preserve semantics.
+        // If the command needs a shell, wrap with sh -c to preserve its meaning: operators,
+        // but also `$PORT` (how a Procfile is told its port), quoting and redirection, none
+        // of which survive being split on whitespace into an argument list.
         let has_shell_ops = remaining.contains("&&")
             || remaining.contains("||")
-            || remaining.contains('|')
-            || remaining.contains(';')
-            || remaining.contains("$(")
-            || remaining.contains("${");
+            || remaining.contains(['|', ';', '$', '`', '"', '\'', '<', '>']);
         if has_shell_ops {
             vec![
                 "/bin/sh".to_string(),
