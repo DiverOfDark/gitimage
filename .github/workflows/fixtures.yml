@@ -1,0 +1,101 @@
+# Detection against more than `cargo test --workspace` can afford: the example repositories of
+# railpack and nixpacks (fetched from GitHub), and fixtures built and run for real (Docker, the
+# network, minutes each). Weekly, because base images and Wolfi packages move under `:latest`
+# whether or not this repository changes, and on demand:
+#
+# - a pull request, by label: `run:compat` runs the compat job, `run:fixtures` the build job
+#   with --known-good. Remove the label and add it again to run once more. This works before
+#   this file is on the default branch, which "Run workflow" does not.
+# - any branch, from Actions > fixtures > Run workflow, with the inputs below.
+name: fixtures
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "compat: detection against every compat snapshot. build: build and run fixtures."
+        type: choice
+        options: [both, compat, build]
+        default: both
+      fixtures:
+        description: "hack/plan-smoke.sh arguments: fixture names, --known-good, --all or --compat"
+        default: "--known-good"
+
+concurrency:
+  # Per label: a pull request's other labels start a run too (with every job skipped), and
+  # must not cancel this one.
+  group: fixtures-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # What detection decides for every example with a snapshot in tests/compat-snapshots.
+  compat:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.label.name == 'run:compat')
+      || (github.event_name != 'pull_request' && inputs.run != 'build')
+    # As in the pipeline: a pull request from a fork never runs on self-hosted hardware.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || vars.RUNS_ON || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: C toolchain (self-hosted runner images have none)
+        run: command -v cc >/dev/null || (sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends build-essential)
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.99" }
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: check, save-if: false }
+      - run: ./hack/fetch-compat-fixtures.sh
+      - run: cargo test -p peelbox-pipeline --test static_e2e -- compat
+
+  # `gitimage plan`, then the chart's BuildKit image, then the image must run.
+  build:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.label.name == 'run:fixtures')
+      || (github.event_name != 'pull_request' && inputs.run != 'compat')
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || vars.E2E_RUNS_ON || vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          command -v cc >/dev/null || (sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends build-essential)
+          command -v jq >/dev/null || (sudo apt-get update -q && sudo apt-get install -yq jq)
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.99" }
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: check, save-if: false }
+      - run: cargo build -p gitimage
+      - name: Fetch the railpack and nixpacks examples
+        if: contains(inputs.fixtures, 'railpack/') || contains(inputs.fixtures, 'nixpacks/') || contains(inputs.fixtures, '--compat')
+        run: ./hack/fetch-compat-fixtures.sh
+      - name: Build and run ${{ inputs.fixtures || '--known-good' }}
+        env:
+          GITIMAGE_BIN: target/debug/gitimage
+          E2E_DOCKERHUB_PREFIX: ${{ runner.environment == 'self-hosted' && vars.DOCKERHUB_PREFIX || '' }}
+          FIXTURES: ${{ inputs.fixtures || '--known-good' }}
+        # Unquoted on purpose: several names are several arguments.
+        run: ./hack/plan-smoke.sh $FIXTURES
+      - name: Results
+        if: always()
+        run: |
+          {
+            echo '| Fixture | Service | Detected | Result | Seconds |'
+            echo '| --- | --- | --- | --- | --- |'
+            tail -n +2 target/plan-smoke/results.tsv | sed 's/|/\\|/g; s/\t/ | /g; s/^/| /; s/$/ |/'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: plan-smoke
+          path: |
+            target/plan-smoke/
+            !target/plan-smoke/**/llb.pb
+          retention-days: 7
