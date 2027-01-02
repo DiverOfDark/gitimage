@@ -124,6 +124,17 @@ impl LLBBuilder {
         mounts: Vec<pb::Mount>,
         meta: pb::Meta,
     ) -> i64 {
+        // BuildKit numbers a step's outputs in the order of its mounts that have one,
+        // whatever number a mount carries. The two must agree, or a later step, or the
+        // image, would be built from another mount than the one the graph names.
+        let mut numbered = mounts.iter().filter(|m| m.output >= 0).map(|m| m.output);
+        assert!(
+            numbered
+                .by_ref()
+                .zip(0..)
+                .all(|(output, expected)| output == expected),
+            "the outputs of {name:?} are not numbered in mount order"
+        );
         let index = self.add_op(pb::Op {
             inputs: self.inputs(edges),
             op: Some(pb::op::Op::Exec(pb::ExecOp {
@@ -168,7 +179,8 @@ impl LLBBuilder {
     }
 
     /// Mounts input `input` (`-1`: an empty directory) writable; what the step leaves there
-    /// is its output `output`.
+    /// is its output `output`. A step's outputs are numbered from 0 in the order of its
+    /// mounts (`create_exec` checks).
     ///
     /// The only way this graph mounts an input, also one a step merely reads:
     ///
@@ -328,6 +340,19 @@ mod tests {
         for bad in ["", "linux", "linux/", "/amd64", "linux/arm/v7/x"] {
             assert!(bad.parse::<Platform>().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "not numbered in mount order")]
+    fn a_step_whose_outputs_are_out_of_order_is_refused() {
+        let mut builder = LLBBuilder::new("context", &"linux/amd64".parse().unwrap(), "x");
+        let image = builder.create_image_source("example.com/image");
+        // BuildKit would hand out / as output 0 and /out as output 1.
+        let mounts = vec![
+            builder.layer_mount(0, 1, "/"),
+            builder.layer_mount(-1, 0, "/out"),
+        ];
+        builder.create_exec("step", &[(image, 0)], mounts, pb::Meta::default());
     }
 
     #[test]
