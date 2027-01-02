@@ -27,3 +27,15 @@ cargo test -p peelbox-pipeline --test static_e2e -- rust-cargo   # one fixture
 PEELBOX_UPDATE_SNAPSHOTS=1 cargo test -p peelbox-pipeline --test static_e2e   # rewrite snapshots
 ./hack/update-wolfi-test-index.sh      # refresh the frozen index, then rewrite the snapshots
 ```
+
+## Building fixtures for real
+
+`hack/plan-smoke.sh` builds fixtures the way a build Job does without a Dockerfile:
+`gitimage plan`, then the chart's BuildKit image with stock `buildctl` through the Job's shell
+wrapper, pushing to a throwaway registry. Each image must start and answer on the port
+detection found. It needs docker, jq, curl and the internet, so `cargo test` does not run it.
+
+```sh
+./hack/plan-smoke.sh                     # rust-cargo node-npm python-pip, about 3 minutes
+./hack/plan-smoke.sh go-mod java-maven   # any fixture directory name
+```

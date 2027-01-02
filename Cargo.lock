@@ -1591,6 +1591,7 @@ dependencies = [
  "gitimage-git",
  "gitimage-node",
  "gitimage-oci",
+ "gitimage-plan",
  "gitimage-tls",
  "gitimage-webhook",
  "kube",
@@ -1716,6 +1717,25 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "gitimage-plan"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "gitimage-api",
+ "peelbox-core",
+ "peelbox-llb",
+ "peelbox-pipeline",
+ "peelbox-wolfi",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -4050,13 +4070,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hex",
- "ignore",
+ "insta",
  "peelbox-core",
  "prost",
+ "serde_json",
  "sha2",
- "tempfile",
- "tracing",
- "uuid",
 ]
 
 [[package]]
