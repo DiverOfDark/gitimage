@@ -43,6 +43,15 @@ pub struct GitImageSpec {
     #[serde(default = "default_interval")]
     #[schemars(regex(pattern = r"^([0-9]+(ms|s|m|h))+$"))]
     pub interval: String,
+    /// Other namespaces whose pods may run this GitImage's images, for example the
+    /// production namespace of an app built in a development one. Every other namespace is
+    /// refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        length(max = 64),
+        inner(length(max = 63), regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))
+    )]
+    pub shared_with: Vec<String>,
 }
 
 fn default_ref() -> String {
@@ -57,6 +66,11 @@ impl GitImageSpec {
     /// Parsed `interval`; falls back to 5 minutes on a value the schema let through.
     pub fn interval(&self) -> std::time::Duration {
         humantime::parse_duration(&self.interval).unwrap_or(std::time::Duration::from_secs(300))
+    }
+
+    /// Whether `sharedWith` lets pods in `namespace` run the images.
+    pub fn is_shared_with(&self, namespace: &str) -> bool {
+        self.shared_with.iter().any(|n| n == namespace)
     }
 }
 

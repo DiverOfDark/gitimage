@@ -1,5 +1,6 @@
 //! Per-tenant-namespace objects: the build ConfigMap (CA + buildkitd.toml), the build egress
-//! NetworkPolicy, and a copy of the registry pull Secret.
+//! NetworkPolicy, and a copy of the registry pull Secret. Namespaces a GitImage is shared with
+//! get the pull Secret only.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -21,12 +22,8 @@ const REFRESH: Duration = Duration::from_secs(600);
 
 /// Applies the namespace objects at most every 10 minutes per namespace.
 pub async fn ensure(ctx: &Ctx, ns: &str) -> Result<(), kube::Error> {
-    {
-        let mut done = DONE.lock().unwrap();
-        let map = done.get_or_insert_with(HashMap::new);
-        if map.get(ns).is_some_and(|t| t.elapsed() < REFRESH) {
-            return Ok(());
-        }
+    if is_fresh(ns) {
+        return Ok(());
     }
     let cms: Api<ConfigMap> = Api::namespaced(ctx.client.clone(), ns);
     apply(
@@ -42,6 +39,45 @@ pub async fn ensure(ctx: &Ctx, ns: &str) -> Result<(), kube::Error> {
         &job::egress_policy(ns, &ctx.config, &ctx.namespace),
     )
     .await?;
+    copy_pull_secret(ctx, ns).await?;
+    mark_fresh(ns);
+    Ok(())
+}
+
+/// Copies the pull Secret into the namespaces a GitImage is shared with, as often as
+/// [`ensure`]. One that does not exist (yet) or refuses the Secret must not stop the builds: it
+/// is logged and tried again on the next reconcile.
+pub async fn ensure_shared(ctx: &Ctx, namespaces: &[String]) {
+    for ns in namespaces {
+        // No namespace has a `/` in its name, so this key is never one of `ensure`'s.
+        let key = format!("shared/{ns}");
+        if is_fresh(&key) {
+            continue;
+        }
+        match copy_pull_secret(ctx, ns).await {
+            Ok(()) => mark_fresh(&key),
+            Err(e) => {
+                tracing::warn!(namespace = %ns, error = %e, "cannot copy the pull Secret into a namespace of sharedWith");
+            }
+        }
+    }
+}
+
+fn is_fresh(key: &str) -> bool {
+    let done = DONE.lock().unwrap();
+    done.as_ref()
+        .and_then(|map| map.get(key))
+        .is_some_and(|t| t.elapsed() < REFRESH)
+}
+
+fn mark_fresh(key: &str) {
+    DONE.lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(key.into(), Instant::now());
+}
+
+async fn copy_pull_secret(ctx: &Ctx, ns: &str) -> Result<(), kube::Error> {
     if let Some(src) = ctx
         .config
         .storage
@@ -71,9 +107,5 @@ pub async fn ensure(ctx: &Ctx, ns: &str) -> Result<(), kube::Error> {
             tracing::warn!(secret = %src, "storage.registry.pullSecret not found in the controller namespace");
         }
     }
-    DONE.lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .insert(ns.into(), Instant::now());
     Ok(())
 }

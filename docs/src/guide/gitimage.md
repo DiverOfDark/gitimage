@@ -13,6 +13,7 @@ spec:
   caBundle:                           # optional: https server signed by a private CA
     configMapKeyRef: { name: git-ca, key: ca.crt }   # or secretKeyRef
   interval: 5m                        # poll interval; hooks trigger earlier
+  sharedWith: [team-a-prod]           # optional: other namespaces whose pods may run the images
   build:
     context: .                        # repo-relative build directory
     dockerfile: Dockerfile            # relative to context

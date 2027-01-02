@@ -12,7 +12,7 @@ use gitimage_api::GitImage;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::Api;
 use kube::core::DynamicObject;
-use kube::core::admission::{AdmissionRequest, AdmissionResponse, AdmissionReview};
+use kube::core::admission::{AdmissionRequest, AdmissionResponse, AdmissionReview, Operation};
 use kube::runtime::reflector::{self, ObjectRef, Store};
 use kube::runtime::{WatchStreamExt, watcher};
 
@@ -49,6 +49,22 @@ pub fn router(state: AppState) -> Router {
 
 /// The admission response for one review. Exposed for tests and for the e2e harness.
 pub fn review(state: &AppState, req: AdmissionRequest<Pod>) -> AdmissionResponse {
+    respond(req, |pod, ns, _| {
+        mutate::mutate(
+            pod,
+            ns,
+            |ns, name| state.lookup.get(ns, name),
+            &state.config,
+        )
+    })
+}
+
+/// Response to one review with the decision of `decide`, which takes the pod, its namespace and
+/// whether the pod is being created.
+fn respond(
+    req: AdmissionRequest<Pod>,
+    decide: impl Fn(&Pod, &str, bool) -> Decision,
+) -> AdmissionResponse {
     let resp = AdmissionResponse::from(&req);
     let Some(pod) = req.object.as_ref() else {
         return resp;
@@ -58,8 +74,7 @@ pub fn review(state: &AppState, req: AdmissionRequest<Pod>) -> AdmissionResponse
         .clone()
         .or_else(|| pod.metadata.namespace.clone())
         .unwrap_or_default();
-    let lookup = |name: &str| state.lookup.get(&namespace, name);
-    match mutate::mutate(pod, &namespace, lookup, &state.config) {
+    match decide(pod, &namespace, req.operation == Operation::Create) {
         Decision::Allow(ops) if ops.is_empty() => resp,
         Decision::Allow(ops) => {
             let gated = ops
@@ -83,49 +98,37 @@ pub fn review(state: &AppState, req: AdmissionRequest<Pod>) -> AdmissionResponse
     }
 }
 
-async fn admit(
-    State(state): State<AppState>,
-    Json(body): Json<AdmissionReview<Pod>>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+type Answer = Result<Json<serde_json::Value>, (StatusCode, String)>;
+
+async fn admit(State(state): State<AppState>, Json(body): Json<AdmissionReview<Pod>>) -> Answer {
+    answer(body, |req| review(&state, req))
+}
+
+/// The cross-tenant guard, for every pod that uses a GitImage image.
+async fn guard(State(state): State<AppState>, Json(body): Json<AdmissionReview<Pod>>) -> Answer {
+    answer(body, |req| {
+        respond(req, |pod, ns, creating| {
+            let lookup = |ns: &str, name: &str| state.lookup.get(ns, name);
+            mutate::guard(pod, ns, creating, lookup, &state.config)
+        })
+    })
+}
+
+fn answer(
+    body: AdmissionReview<Pod>,
+    respond: impl FnOnce(AdmissionRequest<Pod>) -> AdmissionResponse,
+) -> Answer {
     let req: AdmissionRequest<Pod> = body.try_into().map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
             format!("invalid AdmissionReview: {e}"),
         )
     })?;
-    let out: AdmissionReview<DynamicObject> = review(&state, req).into_review();
+    let out: AdmissionReview<DynamicObject> = respond(req).into_review();
     let mut value = serde_json::to_value(out)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     base64_patch(&mut value);
     Ok(Json(value))
-}
-
-/// Check-only entry for the cross-tenant guard: never patches.
-async fn guard(
-    State(state): State<AppState>,
-    Json(body): Json<AdmissionReview<Pod>>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let req: AdmissionRequest<Pod> = body.try_into().map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("invalid AdmissionReview: {e}"),
-        )
-    })?;
-    let mut resp = AdmissionResponse::from(&req);
-    if let Some(pod) = req.object.as_ref() {
-        let ns = req
-            .namespace
-            .clone()
-            .or_else(|| pod.metadata.namespace.clone())
-            .unwrap_or_default();
-        if let Some(reason) = mutate::cross_tenant_violation(pod, &ns, &state.config) {
-            tracing::info!(namespace = %ns, %reason, "guard denied pod");
-            resp = resp.deny(reason);
-        }
-    }
-    serde_json::to_value(resp.into_review())
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 /// The API server documents `response.patch` as a base64 string (Go `[]byte`); kube

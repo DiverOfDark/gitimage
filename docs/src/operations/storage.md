@@ -11,8 +11,9 @@ Builds never see storage credentials: BuildKit pushes to the controller's push e
 ## registry
 
 `pushSecret` (dockerconfigjson, in the release namespace) is used by the controller only. With a
-private registry set `pullSecret`: it is copied into every namespace with a GitImage as
-`gitimage-pull` and added to gated pods. GC deletes manifests; blob GC is the registry's own.
+private registry set `pullSecret`: it is copied as
+`gitimage-pull` into every namespace with a GitImage or named in a GitImage's `sharedWith`, and
+added to pods that run GitImage images there. GC deletes manifests; blob GC is the registry's own.
 
 ## s3
 

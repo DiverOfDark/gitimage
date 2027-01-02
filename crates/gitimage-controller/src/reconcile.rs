@@ -1267,6 +1267,7 @@ async fn reconcile_inner(gi: Arc<GitImage>, ctx: Arc<Ctx>) -> Result<Action, Err
     let interval = gi.spec.interval();
 
     namespace_setup::ensure(&ctx, &ns).await?;
+    namespace_setup::ensure_shared(&ctx, &gi.spec.shared_with).await;
     ensure_hook(&ctx, &gi, &mut status).await?;
 
     // A `gitimage.dev/rebuild` value not handled yet: rebuild the current commit (see

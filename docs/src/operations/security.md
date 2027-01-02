@@ -18,7 +18,8 @@
 - **RBAC.** The controller gets `get/create/update/delete` on Secrets, never `list` or `watch`.
 - **Admission.** The mutating webhook is called only for pods carrying a
   `gitimage.dev/image.*` annotation (CEL `matchConditions`), so a webhook outage blocks only
-  GitImage pods. A second entry denies any pod that references another namespace's GitImage image.
+  GitImage pods. A second entry denies any pod that references another namespace's GitImage image, unless
+  that GitImage names the pod's namespace in `spec.sharedWith`.
 - **Egress.** Build pods get a NetworkPolicy: DNS, the push endpoint, the internet minus the
   cluster CIDRs, and any `buildPolicy.egress.extraRules`.
 - **TLS.** The controller runs its own CA (Secret `gitimage-ca`), issues the webhook and push
