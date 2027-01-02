@@ -28,7 +28,7 @@ expression: describe(&definition).unwrap()
     args: ["sh", "-c", "mkdir -p /out/app && cp -vra /app/target/release/hello /out/app/hello"]
     env: ["SOURCE_DATE_EPOCH=0"]
     / <- input 0 (read-only)
-    /app <- input 1 (read-only)
+    /app <- input 1 (changes discarded)
     /out <- input 2 -> output 0
     /app/.cargo <- cache team-a/hello/.cargo
     /app/target <- cache team-a/hello/target
