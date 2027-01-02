@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::builder::Platform;
 
-/// What the base image's own config sets, which a build from raw LLB does not inherit, and
-/// the user's home directory: package managers keep their caches there.
+/// The environment of every image unless `spec` sets it: what Chainguard's images set in
+/// their own config, and the user's home directory, where package managers keep their caches.
 const DEFAULT_ENV: [(&str, &str); 3] = [
     ("HOME", crate::graph::RUN_AS_HOME),
     (
@@ -20,10 +20,10 @@ const DEFAULT_ENV: [(&str, &str); 3] = [
 ];
 
 /// Entry point, environment, working directory and exposed ports from `spec`, plus `labels`.
-/// The image runs as the base image's `nonroot` user.
+/// The image runs as its `nonroot` user.
 ///
-/// The base image's config is not inherited, so its environment is set here unless `spec`
-/// sets it: without `PATH` a container has no search path at all.
+/// The image is built from nothing, so nothing else sets its environment: without `PATH` a
+/// container has no search path at all.
 pub fn image_config(
     spec: &UniversalBuild,
     platform: &Platform,
