@@ -201,6 +201,21 @@ impl LLBBuilder {
         }
     }
 
+    /// Mounts input `input` writable and throws away what the step changes there.
+    ///
+    /// For an input the step only reads, at a path other than `/`. A read-only mount of a
+    /// snapshot with several layers is an overlay with no upper directory, which BuildKit
+    /// cannot mount under Sysbox; this one is an ordinary overlay.
+    pub(crate) fn discarded_mount(&self, input: i64, dest: &str) -> pb::Mount {
+        pb::Mount {
+            input,
+            dest: dest.into(),
+            output: -1,
+            mount_type: pb::MountType::Bind as i32,
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn scratch_mount(&self, dest: &str) -> pb::Mount {
         pb::Mount {
             input: -1,
@@ -318,8 +333,11 @@ fn describe_mount(mount: &pb::Mount) -> String {
         _ => format!("input {}", mount.input),
     };
     let mut line = format!("{} <- {source}", mount.dest);
+    let reads_an_input = mount.input >= 0 && mount.mount_type == pb::MountType::Bind as i32;
     if mount.readonly {
         line.push_str(" (read-only)");
+    } else if mount.output < 0 && reads_an_input {
+        line.push_str(" (changes discarded)");
     }
     if mount.output >= 0 {
         line.push_str(&format!(" -> output {}", mount.output));
